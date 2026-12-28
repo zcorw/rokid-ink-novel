@@ -50,4 +50,4 @@ npm test
 npm run agent:build
 ```
 
-将生成的 `dist/rokid-ink-novel-agent.aix` 导入 Rokid AIUI Studio 并同步至眼镜。
+将生成的带时间戳安装包 `dist/rokid-ink-novel-agent-<YYYYMMDD-HHmmss>.aix` 导入 Rokid AIUI Studio 并同步至眼镜。

@@ -27,11 +27,23 @@ const REQUIRED_MEMBERS = [
   'lib/sentence-split.js',
 ];
 
+export function formatBuildTimestamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+export function defaultArtifactPath(date = new Date()) {
+  return `dist/rokid-ink-novel-agent-${formatBuildTimestamp(date)}.aix`;
+}
+
 export async function buildAgent({
   configFile = 'agent.config.local.json',
   overrideConfig = null,
-  artifact = 'dist/rokid-ink-novel-agent.aix',
+  artifact,
+  now = new Date(),
 } = {}) {
+  const buildTimestamp = formatBuildTimestamp(now);
+  const outputArtifact = artifact || `dist/rokid-ink-novel-agent-${buildTimestamp}.aix`;
   const preparation = await prepareAgent({ configFile, overrideConfig });
   const cli = resolve('node_modules/@yodaos-pkg/aix-cli/dist/cli.js');
   function run(args, capture = false) {
@@ -44,12 +56,12 @@ export async function buildAgent({
 
   await mkdir('dist', { recursive: true });
   run(['check', 'agent']);
-  run(['pack', 'agent', '-o', artifact]);
+  run(['pack', 'agent', '-o', outputArtifact]);
 
-  const entryCheck = await checkAgentEntry(artifact);
-  const packageCheck = await checkAgentPackage(artifact);
-  const definition = JSON.parse(run(['show', artifact, '--compact'], true));
-  const contents = run(['list', artifact], true);
+  const entryCheck = await checkAgentEntry(outputArtifact);
+  const packageCheck = await checkAgentPackage(outputArtifact);
+  const definition = JSON.parse(run(['show', outputArtifact, '--compact'], true));
+  const contents = run(['list', outputArtifact], true);
 
   for (const member of REQUIRED_MEMBERS) {
     if (!contents.includes(member)) throw new Error(`Required Agent member missing: ${member}`);
@@ -60,12 +72,13 @@ export async function buildAgent({
 
   await writeFile('dist/agent-definition.json', JSON.stringify(definition, null, 2) + '\n');
   await writeFile('dist/package-contents.txt', contents);
-  const bytes = await readFile(artifact);
+  const bytes = await readFile(outputArtifact);
   const report = {
     ...preparation,
+    buildTimestamp,
     entryCheck,
     packageCheck,
-    artifact,
+    artifact: outputArtifact,
     bytes: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex'),
     checks: {

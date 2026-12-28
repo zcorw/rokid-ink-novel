@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, rm } from 'node:fs/promises';
-import { buildAgent } from '../scripts/build-agent.mjs';
+import { buildAgent, defaultArtifactPath, formatBuildTimestamp } from '../scripts/build-agent.mjs';
 import { checkAgentPackage, parseStaticDefault } from '../scripts/check-agent-package.mjs';
 
 test('index.ink keeps ink:for inside <page> and reader-card contains zero ink:for', async () => {
@@ -18,7 +18,11 @@ test('static literal parser rejects JS expressions and builds a verified .aix ar
   assert.equal(parsed.apiUrl, 'https://demo.workers.dev');
   assert.equal(parsed.apiKey, 'k1');
 
-  const tmpArtifact = 'dist/test-rokid-ink-novel-agent.aix';
+  const fixedDate = new Date(2026, 11, 28, 20, 18, 45);
+  assert.equal(formatBuildTimestamp(fixedDate), '20261228-201845');
+  assert.equal(defaultArtifactPath(fixedDate), 'dist/rokid-ink-novel-agent-20261228-201845.aix');
+
+  let builtArtifact = '';
   try {
     const report = await buildAgent({
       overrideConfig: {
@@ -27,8 +31,11 @@ test('static literal parser rejects JS expressions and builds a verified .aix ar
         dochubProjectKey: 'rokid-ink-novel',
         requestTimeoutMs: 10000,
       },
-      artifact: tmpArtifact,
+      now: fixedDate,
     });
+    builtArtifact = report.artifact;
+    assert.equal(report.artifact, 'dist/rokid-ink-novel-agent-20261228-201845.aix');
+    assert.equal(report.buildTimestamp, '20261228-201845');
     assert.equal(report.entryCheck.status, 'passed');
     assert.equal(report.entryCheck.entryPagePath, 'pages/index/index');
     assert.deepEqual(report.entryCheck.permissions, ['INTERNET']);
@@ -36,7 +43,7 @@ test('static literal parser rejects JS expressions and builds a verified .aix ar
     assert.equal(report.packageCheck.apiKeyConfigured, true);
     assert(report.bytes > 1000);
   } finally {
-    await rm(tmpArtifact, { force: true });
+    if (builtArtifact) await rm(builtArtifact, { force: true });
   }
 });
 
