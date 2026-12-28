@@ -7,6 +7,94 @@ const MAX_BODY_BYTES = 16 * 1024;
 const MAX_SENTENCES = 12;
 const MAX_TOTAL_CHARS = 1500;
 const MAX_CONTEXT_CHARS = 240;
+const VALID_THINKING_LEVELS = new Set(['MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
+const thinkingModeByModel = new Map();
+
+export function resetThinkingModeCache() {
+  thinkingModeByModel.clear();
+}
+
+function resolveInitialThinkingConfig(model, env) {
+  const configured = typeof env?.GEMINI_THINKING_LEVEL === 'string'
+    ? env.GEMINI_THINKING_LEVEL.trim().toUpperCase()
+    : '';
+  if (configured === 'OFF' || configured === 'NONE') return null;
+
+  const cachedMode = thinkingModeByModel.get(model);
+  if (cachedMode === 'none') return null;
+  if (cachedMode === 'budget0') return { thinkingBudget: 0 };
+  if (cachedMode === 'level') {
+    const level = VALID_THINKING_LEVELS.has(configured) ? configured : 'MINIMAL';
+    return { thinkingLevel: level };
+  }
+
+  if (VALID_THINKING_LEVELS.has(configured)) {
+    return { thinkingLevel: configured };
+  }
+  if (/^gemini-2\.5/i.test(model)) {
+    return { thinkingBudget: 0 };
+  }
+  if (/^gemini-(?:3|flash)/i.test(model)) {
+    return { thinkingLevel: 'MINIMAL' };
+  }
+  return null;
+}
+
+function payloadWithThinkingConfig(basePayload, thinkingConfig) {
+  if (!thinkingConfig) return basePayload;
+  return {
+    ...basePayload,
+    generationConfig: {
+      ...basePayload.generationConfig,
+      thinkingConfig,
+    },
+  };
+}
+
+async function isThinkingConfigRejected(response) {
+  if (response.status !== 400) return false;
+  try {
+    const text = await response.clone().text();
+    return /thinking(?:_?config|_?level|_?budget)/i.test(text);
+  } catch {
+    return false;
+  }
+}
+
+async function callGemini(endpoint, geminiKey, basePayload, model, env, fetchImpl) {
+  const send = (thinkingConfig) => fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': geminiKey,
+    },
+    body: JSON.stringify(payloadWithThinkingConfig(basePayload, thinkingConfig)),
+  });
+
+  const initial = resolveInitialThinkingConfig(model, env);
+  let res = await send(initial);
+
+  if (initial && await isThinkingConfigRejected(res)) {
+    if (initial.thinkingLevel) {
+      res = await send({ thinkingBudget: 0 });
+      if (res.ok) {
+        thinkingModeByModel.set(model, 'budget0');
+        return res;
+      }
+      if (await isThinkingConfigRejected(res)) {
+        res = await send(null);
+        if (res.ok) thinkingModeByModel.set(model, 'none');
+      }
+    } else if (initial.thinkingBudget !== undefined) {
+      res = await send(null);
+      if (res.ok) thinkingModeByModel.set(model, 'none');
+    }
+  } else if (res.ok && initial) {
+    thinkingModeByModel.set(model, initial.thinkingLevel ? 'level' : 'budget0');
+  }
+
+  return res;
+}
 
 const SYSTEM_PROMPT = [
   '你是一名专业文学翻译助手，负责将用户选中的小说句子翻译为自然、忠实、简洁的简体中文，供智能眼镜小屏阅读。',
@@ -44,7 +132,7 @@ function extractGeminiText(payload) {
     .trim();
 }
 
-export async function handleTranslateRequest(request, env, { fetchImpl = globalThis.fetch } = {}) {
+export async function handleTranslateRequest(request, env, { fetchImpl = globalThis.fetch, ctx = null } = {}) {
   const url = new URL(request.url);
   if (url.pathname !== '/novel/translate') return null;
 
@@ -187,14 +275,7 @@ export async function handleTranslateRequest(request, env, { fetchImpl = globalT
 
   let upstreamRes;
   try {
-    upstreamRes = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': geminiKey,
-      },
-      body: JSON.stringify(geminiPayload),
-    });
+    upstreamRes = await callGemini(endpoint, geminiKey, geminiPayload, rawModel, env, fetchImpl);
   } catch {
     return jsonResponse(
       { error: { code: 'TRANSLATE_UPSTREAM_FAILED', message: 'Unable to reach Gemini API.' } },
@@ -245,14 +326,17 @@ export async function handleTranslateRequest(request, env, { fetchImpl = globalT
     );
   }
 
-  // Best-effort D1 cache write
+  // Best-effort D1 cache write (non-blocking via ctx.waitUntil when running on Workers)
   if (db && typeof db.prepare === 'function') {
-    try {
-      await db.prepare(
-        'INSERT OR REPLACE INTO translation_cache (cache_key, model, target_lang, source_text, translation, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      ).bind(cacheKey, rawModel, targetLang, sourceText, translation, Date.now()).run();
-    } catch {
+    const cacheWrite = Promise.resolve().then(() => db.prepare(
+      'INSERT OR REPLACE INTO translation_cache (cache_key, model, target_lang, source_text, translation, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind(cacheKey, rawModel, targetLang, sourceText, translation, Date.now()).run()).catch(() => {
       // Ignore cache write errors so user still receives the translation.
+    });
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(cacheWrite);
+    } else {
+      await cacheWrite;
     }
   }
 
