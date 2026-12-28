@@ -324,3 +324,78 @@ test('multi-sentence translation triggers via long-press wakeup or middle menu i
   assert.equal(latest.mode, 'reading');
   assert.equal(backend.docHubEntries.length, 0);
 });
+
+test('cold launch with immediate onShow (Ink lifecycle) resumes last reading position without hijacking to shelf', async () => {
+  const store = memoryStore();
+  const backend = createMockBackend();
+  const config = { apiUrl: 'https://novel.worker.test', apiKey: 'secret-k', requestTimeoutMs: 5000 };
+
+  // Session 1: read epic-1430 chapter 5 and advance to page 2
+  const ds1 = createNovelDataSource({ config, fetchImpl: backend.fetchImpl, prefetchNext: false });
+  let s1 = null;
+  const exp1 = createNovelExperience({
+    ...ds1,
+    preferenceStore: store,
+    hostViewport: { width: 480, height: 352 },
+    onExit: () => {},
+    onChange: (state) => { s1 = state; },
+  });
+  await exp1.start();
+  await exp1.selectBookById('epic-1430');
+  await exp1.selectBucket(0);
+  await exp1.selectChapter(5);
+  exp1.handleKey('ArrowDown');
+  const savedPage = s1.pageIndex;
+  assert.equal(savedPage, 1);
+  exp1.destroy();
+
+  // Session 2: simulate Rokid Ink onLoad() -> start() followed immediately by onShow() -> show()
+  // while network fetch is still pending.
+  const delayedFetch = async (url, init) => {
+    await new Promise((r) => setTimeout(r, 15));
+    return backend.fetchImpl(url, init);
+  };
+  const ds2 = createNovelDataSource({ config, fetchImpl: delayedFetch, prefetchNext: false });
+  let s2 = null;
+  const exp2 = createNovelExperience({
+    ...ds2,
+    preferenceStore: store,
+    hostViewport: { width: 480, height: 352 },
+    onExit: () => {},
+    onChange: (state) => { s2 = state; },
+  });
+
+  const startPromise = exp2.start();
+  exp2.show(); // Immediate Ink onShow() must NOT cancel cold-launch openChapter()!
+  await startPromise;
+
+  assert.equal(s2.screen, 'reading');
+  assert.equal(s2.mode, 'reading');
+  assert.equal(s2.bookId, 'epic-1430');
+  assert.equal(s2.chapterNumber, 5);
+  assert.equal(s2.pageIndex, savedPage);
+  assert.deepEqual(exp2.getStartupSummary(), {
+    persistence: 'device',
+    latest: `epic-1430:5:p${savedPage}`,
+  });
+
+  // Session 3: if onHide() interrupts cold launch before network finishes, next onShow() still resumes!
+  const ds3 = createNovelDataSource({ config, fetchImpl: delayedFetch, prefetchNext: false });
+  let s3 = null;
+  const exp3 = createNovelExperience({
+    ...ds3,
+    preferenceStore: store,
+    hostViewport: { width: 480, height: 352 },
+    onExit: () => {},
+    onChange: (state) => { s3 = state; },
+  });
+  const interrupted = exp3.start();
+  exp3.hide();
+  await interrupted;
+  await exp3.show();
+  assert.equal(s3.screen, 'reading');
+  assert.equal(s3.mode, 'reading');
+  assert.equal(s3.bookId, 'epic-1430');
+  assert.equal(s3.chapterNumber, 5);
+  assert.equal(s3.pageIndex, savedPage);
+});

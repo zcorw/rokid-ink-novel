@@ -137,7 +137,13 @@ export default {
       this.experience.setHostViewport(hostViewport);
     }
   },
-  onReady() { this.refreshLayout(); console.log('[RIN]', AGENT_MARKER); },
+  onReady() {
+    this.refreshLayout();
+    const summary = this.experience && typeof this.experience.getStartupSummary === 'function'
+      ? this.experience.getStartupSummary()
+      : null;
+    console.log('[RIN]', AGENT_MARKER, summary ? `persist=${summary.persistence} latest=${summary.latest}` : '');
+  },
   onShow() {
     this.pageVisible = true;
     this.refreshLayout();

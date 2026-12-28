@@ -18,7 +18,7 @@ import { extractDisplaySentences } from './sentence-split.js';
 
 export const BUCKET_SIZE = 100;
 export const MAX_TRANSLATE_SENTENCES = 12;
-export const AGENT_MARKER = 'RIN-AGENT-20261228-B';
+export const AGENT_MARKER = 'RIN-AGENT-20261228-C';
 
 const shortTitle = (title, limit = 12) => {
   const chars = Array.from(String(title || ''));
@@ -80,6 +80,7 @@ export function createNovelExperience({
   let timer = null;
 
   let books = [];
+  let initialLaunchSettled = false;
   let currentBookId = '';
   let bucketIndex = 0;
   let chapterOrder = 'asc'; // 'asc' | 'desc'
@@ -591,6 +592,7 @@ export function createNovelExperience({
     retry = null;
     if (!bypassCache && books.length) {
       generation++;
+      initialLaunchSettled = true;
       mode = 'library-list';
       emit();
       return;
@@ -605,6 +607,7 @@ export function createNovelExperience({
       }
       const list = await ensureBooksLoaded({ bypassCache });
       if (!active(token)) return;
+      initialLaunchSettled = true;
       notice = initialNotice;
       mode = list.length ? 'library-list' : 'shelf-empty';
       emit();
@@ -700,12 +703,12 @@ export function createNovelExperience({
     emit();
     const again = () => openChapter(bookId, chapterNumber, { fromEnd, resumeHistory });
     try {
-      // Ensure bookshelf metadata exists so chapter_count and titles are available
-      if (!books.length) {
-        try { await ensureBooksLoaded(); } catch { /* allow direct chapter resume if books failed */ }
-        if (!active(token)) return false;
-      }
+      // Load bookshelf metadata and target chapter in parallel so cold-launch resume is fast
+      const booksPromise = !books.length
+        ? ensureBooksLoaded().catch(() => null)
+        : Promise.resolve(books);
       const nextChapter = await readChapter(bookId, chapterNumber);
+      await booksPromise;
       if (!active(token)) return false;
 
       // Ensure currentBookId points to this book even if catalog hasn't been loaded yet
@@ -751,6 +754,7 @@ export function createNovelExperience({
       bucketIndex = Math.floor((nextChapter.chapter - 1) / BUCKET_SIZE);
       screen = 'reading';
       mode = 'reading';
+      initialLaunchSettled = true;
       recordCurrentChapter();
       emit();
       return true;
@@ -1582,8 +1586,22 @@ export function createNovelExperience({
     show() {
       if (disposed) return;
       visible = true;
+      // Do not cancel an in-flight cold-launch resume/shelf load triggered by onLoad() -> start().
+      if (mode === 'loading') return;
+      if (!initialLaunchSettled && !chapter) {
+        const lastRead = history.latest();
+        if (lastRead) return openChapter(lastRead.book_id, lastRead.chapter, { resumeHistory: lastRead });
+        return showShelf();
+      }
       if (screen === 'shelf' && !books.length) return showShelf();
       emit();
+    },
+    getStartupSummary() {
+      const lastRead = history.latest();
+      return {
+        persistence: history.persistence(),
+        latest: lastRead ? `${lastRead.book_id}:${lastRead.chapter}:p${lastRead.pageIndex}` : 'none',
+      };
     },
     destroy() {
       if (disposed) return;
