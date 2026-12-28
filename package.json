@@ -1,0 +1,41 @@
+{
+  "name": "rokid-ink-novel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "prebuild": "rokid-ink-pager sync && rokid-head-pointer sync && node scripts/sync-dochub-sdk.mjs",
+    "dochub:sync": "node scripts/sync-dochub-sdk.mjs",
+    "dochub:check": "node scripts/sync-dochub-sdk.mjs --check",
+    "agent:prepare": "node scripts/prepare-agent.mjs",
+    "agent:check": "aix check agent",
+    "agent:build": "node scripts/build-agent.mjs",
+    "agent:preview": "node scripts/preview-agent.mjs",
+    "build": "npm run agent:build",
+    "book:prepare": "node scripts/prepare-book.mjs",
+    "book:upload": "node scripts/upload-novel-r2.mjs",
+    "db:schema:local": "wrangler d1 execute rokid-ink-novel --local --config wrangler.local.jsonc --persist-to .wrangler/state --file migrations/novel-v1.sql",
+    "db:schema:remote": "wrangler d1 execute rokid-ink-novel --remote --config wrangler.local.production.jsonc --file migrations/novel-v1.sql",
+    "dev": "wrangler dev --local --config wrangler.local.jsonc --persist-to .wrangler/state --ip 127.0.0.1 --port 8787",
+    "cloud:check": "wrangler deploy --dry-run --config wrangler.local.production.jsonc",
+    "cloud:deploy": "wrangler deploy --config wrangler.local.production.jsonc"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "@yodaos-pkg/aix-cli": "0.13.0",
+    "@yodaos-pkg/ink": "0.21.1",
+    "@zcorw/dochub-sdk": "^0.2.0",
+    "rokid-head-pointer": "^0.3.1",
+    "rokid-ink-pager": "github:zcorw/rokid-ink-pager",
+    "wrangler": "4.171.1"
+  },
+  "rokidInkPager": {
+    "agentDir": "agent"
+  },
+  "rokidHeadPointer": {
+    "agentDir": "agent"
+  }
+}

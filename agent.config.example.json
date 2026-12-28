@@ -1,0 +1,8 @@
+{
+  "apiUrl": "https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev",
+  "apiKey": "YOUR_STATIC_API_KEY",
+  "dochubProjectKey": "rokid-ink-novel",
+  "dochubSlotKey": "default",
+  "utcOffsetMinutes": 480,
+  "requestTimeoutMs": 10000
+}
