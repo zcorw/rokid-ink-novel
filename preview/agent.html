@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>rokid-ink-novel · 原生 Ink 预览</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0b100d; color: #d4e4d9; font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 900px; margin: 28px auto; padding: 20px; }
+    h1 { font-size: 24px; margin: 0 0 8px; color: #40ff5e; }
+    p { color: #9ab5a4; margin: 0 0 16px; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+    button, select { font: inherit; color: inherit; background: #111c15; border: 1px solid #3a6349; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+    .surface { padding: 24px; background: #101a14; border: 1px solid #294735; overflow: auto; border-radius: 10px; }
+    canvas { display: block; background: #000; margin: auto; outline: none; }
+    #status { white-space: pre-wrap; font-size: 13px; color: #9ab5a4; margin-top: 14px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>rokid-ink-novel · 原生 Ink 运行时预览</h1>
+    <p>本地 loopback 预览（使用内置模拟小说接口），可验证冷启动续读、2 列书架、100 章分桶目录、视窗调节与菜单。</p>
+    <div class="controls">
+      <label>视口
+        <select id="profile">
+          <option value="full" selected>Agent 480×352</option>
+          <option value="glasses">Rokid 眼镜 480×640</option>
+          <option value="narrow">Agent 448×352</option>
+          <option value="tall">Agent 480×512</option>
+        </select>
+      </label>
+      <button id="reload">重新启动</button>
+      <button id="up">↑ 上滑</button>
+      <button id="down">↓ 下滑</button>
+      <button id="enter">● 单击 / 确认</button>
+      <button id="back">⟲ 双击 / 返回</button>
+    </div>
+    <div class="surface"><canvas id="canvas" tabindex="0" aria-label="小说阅读器原生画布"></canvas></div>
+    <div id="status">正在加载本地官方 Ink 运行时…</div>
+  </main>
+  <script type="module">
+    import { createInkView, getInkVersion } from '/runtime/index.js';
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input?.url || '';
+      if (url.startsWith('https://preview.local/novel/')) {
+        return origFetch('/mock' + url.slice('https://preview.local'.length), init);
+      }
+      return origFetch(input, init);
+    };
+
+    const status = document.querySelector('#status');
+    const profiles = { glasses: [480, 640], full: [480, 352], narrow: [448, 352], tall: [480, 512] };
+    let view;
+    async function open() {
+      status.textContent = '正在加载…';
+      if (view) view.destroy();
+      const old = document.querySelector('#canvas');
+      const canvas = old.cloneNode();
+      old.replaceWith(canvas);
+      const [width, height] = profiles[document.querySelector('#profile').value];
+      canvas.style.width = width + 'px';
+      canvas.style.height = height + 'px';
+      const files = await (await origFetch('/bundle')).json();
+      view = await createInkView({ width, height, canvas, scaleFactor: devicePixelRatio || 1, layoutMode: 'bounded', appFps: 30 });
+      view.bindDomEvents({ canvas });
+      if (typeof view.setOnCloseRequested === 'function') {
+        view.setOnCloseRequested((info) => { status.textContent = 'Agent 请求退出（source: ' + (info?.source || 'unknown') + '）'; return true; });
+      }
+      view.openBundle({ appId: 'rokid-ink-novel-preview', files, initialPage: 'pages/index/index', hostOptions: { initialTarget: '_blank' } });
+      canvas.focus();
+      status.textContent = `Ink ${getInkVersion()} · ${width}×${height} · 本地模拟书架已就绪`;
+    }
+    function sendKey(code) {
+      const c = document.querySelector('#canvas');
+      c.focus();
+      c.dispatchEvent(new KeyboardEvent('keydown', { code, key: code, bubbles: true, cancelable: true }));
+      c.dispatchEvent(new KeyboardEvent('keyup', { code, key: code, bubbles: true, cancelable: true }));
+    }
+    document.querySelector('#reload').onclick = open;
+    document.querySelector('#profile').onchange = open;
+    for (const [id, code] of [['#up', 'ArrowUp'], ['#down', 'ArrowDown'], ['#enter', 'Enter'], ['#back', 'Backspace']]) {
+      const btn = document.querySelector(id);
+      btn.onmousedown = (e) => e.preventDefault();
+      btn.onclick = () => sendKey(code);
+    }
+    open();
+  </script>
+</body>
+</html>
