@@ -55,7 +55,7 @@ npm run agent:preview
 3. 首次建表：`npm run db:schema:remote`。
 4. 按 `DATA_AGENT.md` 准备书籍并在 `preview/import-preview.html` 核验后，先 `book:upload` 上传 R2，再执行 `npx wrangler d1 execute ... --file data/books/<book_id>/import.sql`。
 5. 执行 `npm run cloud:check` 与 `npm run cloud:deploy` 发布 Worker。
-6. 复制 `agent.config.example.json` 为 `agent.config.local.json`，填入已部署的 Worker HTTPS 地址与同一 `apiKey`，执行 `npm run agent:build` 生成 `dist/rokid-ink-novel-agent.aix`，导入 Rokid AIUI Studio 并同步至眼镜。
+6. 复制 `agent.config.example.json` 为 `agent.config.local.json`，填入已部署的 Worker HTTPS 地址与同一 `apiKey`，执行 `npm run agent:build` 生成带时间戳的 `dist/rokid-ink-novel-agent-<YYYYMMDD-HHmmss>.aix`，导入 Rokid AIUI Studio 并同步至眼镜。
 
 ## 5. Rokid 真机约束与业务底线
 
