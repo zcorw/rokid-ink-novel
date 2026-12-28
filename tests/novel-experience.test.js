@@ -296,6 +296,10 @@ test('multi-sentence translation triggers via long-press wakeup or middle menu i
   assert.equal(exp.handleVoiceWakeup({ keyword: 'assistant' }), true);
   assert.equal(latest.mode, 'translate-select');
   assert.equal(latest.translateSelectedCount, 0);
+  // Cursor on unselected sentence 1 must highlight the ENTIRE sentence (not just first 3 chars)!
+  const highlightedText = Array.from({ length: 16 }, (_, i) => latest[`line${i + 1}Hl`] || '').join('');
+  assert(highlightedText.length > 10, `expected full sentence highlight, got "${highlightedText}"`);
+  assert.match(highlightedText, /第1章第一节正文内容，用于验证分页、断点续读与按节摘录。/);
 
   // Select sentence 1, skip sentence 2, select sentence 3 (discontinuous multi-sentence!)
   exp.handleKey('Enter');
