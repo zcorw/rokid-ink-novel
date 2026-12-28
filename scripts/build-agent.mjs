@@ -24,6 +24,7 @@ const REQUIRED_MEMBERS = [
   'lib/dochub-client.js',
   'lib/novel-experience.js',
   'lib/novel-grid-pointer.js',
+  'lib/sentence-split.js',
 ];
 
 export async function buildAgent({

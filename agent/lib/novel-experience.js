@@ -12,11 +12,13 @@ import {
 } from './agent-layout.js';
 import { createReadingHistory } from './reading-history.js';
 import { createViewportSettings, resolveViewportBox } from './viewport-settings.js';
-import { createViewportEditor, pageIndexForOffset } from './ink-pager.js';
+import { createViewportEditor, pageIndexForOffset, paginateText } from './ink-pager.js';
 import { createIdempotencyKey, formatVerseSelectionLabel } from './dochub-client.js';
+import { extractDisplaySentences, safeUtf16SliceEnd } from './sentence-split.js';
 
 export const BUCKET_SIZE = 100;
-export const AGENT_MARKER = 'RIN-AGENT-20261228-A';
+export const MAX_TRANSLATE_SENTENCES = 12;
+export const AGENT_MARKER = 'RIN-AGENT-20261228-B';
 
 const shortTitle = (title, limit = 12) => {
   const chars = Array.from(String(title || ''));
@@ -35,6 +37,7 @@ export function createNovelExperience({
   readBooks,
   readChapters,
   readChapter,
+  translateSentences = null,
   clearCaches,
   onChange,
   dochubClient = null,
@@ -54,6 +57,7 @@ export function createNovelExperience({
     : getHostViewport();
   const hasViewport = Boolean(enableViewport);
   const hasExit = typeof onExit === 'function';
+  const canTranslate = typeof translateSentences === 'function';
   const canClipNotion = Boolean(dochubClient && typeof dochubClient.isConfigured === 'function' && dochubClient.isConfigured());
   const viewportSettings = createViewportSettings({ preferenceStore });
   let effectiveBox = hasViewport
@@ -108,6 +112,16 @@ export function createNovelExperience({
   let pairingError = '';
   let bindingChoiceIndex = 0;
 
+  // Multi-sentence Gemini translation state (glasses display only, no Notion export)
+  let translateSentenceList = [];
+  let translateCursorId = null;
+  let translateSelectedIds = new Set();
+  let translateOriginPage = 0;
+  let translateResultText = '';
+  let translateResultPages = [];
+  let translateResultPage = 0;
+  let translateCached = false;
+
   const viewportEditor = createViewportEditor({
     settings: viewportSettings,
     hostViewport: host,
@@ -139,6 +153,57 @@ export function createNovelExperience({
     clipSelectedVerses = new Set();
     clipIdempotencyKey = '';
     clipConfirmIndex = 0;
+  }
+
+  function resetTranslateState() {
+    translateSentenceList = [];
+    translateCursorId = null;
+    translateSelectedIds = new Set();
+    translateResultText = '';
+    translateResultPages = [];
+    translateResultPage = 0;
+    translateCached = false;
+  }
+
+  function selectedSentenceObjects() {
+    if (!translateSelectedIds.size || !translateSentenceList.length) return [];
+    return translateSentenceList.filter((item) => translateSelectedIds.has(item.id));
+  }
+
+  function translateHighlightRanges() {
+    const ranges = [];
+    const text = chapterDisplay?.text || '';
+    for (const item of translateSentenceList) {
+      const isSelected = translateSelectedIds.has(item.id);
+      const isCursor = mode === 'translate-select' && item.id === translateCursorId;
+      if (!isSelected && !isCursor) continue;
+      if (!isCursor) {
+        ranges.push({ start: item.start_utf16, end: item.end_utf16 });
+        continue;
+      }
+      const markerEnd = safeUtf16SliceEnd(text, item.start_utf16, 3);
+      if (isSelected) {
+        if (markerEnd < item.end_utf16) {
+          ranges.push({ start: markerEnd, end: item.end_utf16 });
+        } else {
+          ranges.push({ start: item.start_utf16, end: item.end_utf16 });
+        }
+      } else {
+        ranges.push({ start: item.start_utf16, end: Math.min(item.end_utf16, markerEnd) });
+      }
+    }
+    return ranges;
+  }
+
+  function ensureSentenceVisible(sentenceId) {
+    if (!pages.length || !translateSentenceList.length) return;
+    const target = translateSentenceList.find((item) => item.id === sentenceId);
+    if (!target) return;
+    const page = pages[pageIndex];
+    if (!page || target.end_utf16 <= page.start_utf16 || target.start_utf16 >= page.end_utf16) {
+      const found = pages.findIndex((p) => target.end_utf16 > p.start_utf16 && target.start_utf16 < p.end_utf16);
+      if (found >= 0) pageIndex = found;
+    }
   }
 
   function selectableVerses() {
@@ -194,6 +259,9 @@ export function createNovelExperience({
       { id: 'chapters', label: '章节目录', right: chapter ? `第${chapter.chapter}章` : '' },
       { id: 'shelf', label: '回到书架', right: books.length ? `${books.length}本` : '' },
     ];
+    if (canTranslate && chapter) {
+      items.push({ id: 'translate', label: '翻译句子', right: '长按直达' });
+    }
     if (canClipNotion && chapter) {
       const binding = dochubClient.getBinding();
       items.push({ id: 'clip', label: '摘录到 Notion', right: binding ? shortTitle(binding.targetTitle || '已绑定', 8) : '去绑定' });
@@ -259,6 +327,13 @@ export function createNovelExperience({
         pageIndex = pageIndexForOffset(nextPages, offset);
         chapterDisplay = nextDisplay;
         pages = nextPages;
+        if (translateSentenceList.length) {
+          translateSentenceList = extractDisplaySentences(nextDisplay);
+        }
+      }
+      if (translateResultText) {
+        translateResultPages = paginateText(translateResultText, next);
+        translateResultPage = Math.max(0, Math.min(translateResultPages.length - 1, translateResultPage));
       }
       currentLayout = next;
       if (screen === 'reading' && chapter) recordCurrentChapter();
@@ -324,10 +399,17 @@ export function createNovelExperience({
     } else if (screen === 'reading' && chapter) {
       title = shortTitle(book?.title || chapter.book_title || '小说阅读', 12);
       section = `第${chapter.chapter}章 ${pageIndex + 1}/${pages.length || '—'}`;
-      const currentPage = pages[pageIndex];
-      lines = (currentPage?.lines || []).map((line) => line.replace(/(?:\r\n|\r|\n)$/, ''));
-      if (['clip-select', 'clip-confirm', 'clip-saving', 'clip-error'].includes(mode) && chapterDisplay && currentPage) {
-        hlFields = highlightLineFields(currentPage.lines, currentPage.start_utf16, clipHighlightRanges());
+      if (mode === 'translate-result') {
+        const resPage = translateResultPages[translateResultPage];
+        lines = (resPage?.lines || []).map((line) => line.replace(/(?:\r\n|\r|\n)$/, ''));
+      } else {
+        const currentPage = pages[pageIndex];
+        lines = (currentPage?.lines || []).map((line) => line.replace(/(?:\r\n|\r|\n)$/, ''));
+        if (['clip-select', 'clip-confirm', 'clip-saving', 'clip-error'].includes(mode) && chapterDisplay && currentPage) {
+          hlFields = highlightLineFields(currentPage.lines, currentPage.start_utf16, clipHighlightRanges());
+        } else if (mode === 'translate-select' && chapterDisplay && currentPage) {
+          hlFields = highlightLineFields(currentPage.lines, currentPage.start_utf16, translateHighlightRanges());
+        }
       }
       if (mode === 'reading' && notice) title = notice;
     } else if (screen === 'buckets' && book) {
@@ -372,6 +454,29 @@ export function createNovelExperience({
     } else if (mode === 'clip-error') {
       title = '摘录未完成';
       section = '';
+    } else if (mode === 'translate-select') {
+      const selCount = translateSelectedIds.size;
+      const curNum = translateCursorId !== null ? translateCursorId + 1 : 1;
+      const curSelected = translateCursorId !== null && translateSelectedIds.has(translateCursorId);
+      if (notice) {
+        title = notice;
+        section = `已选${selCount}句 · 双击翻译`;
+      } else if (selCount > 0) {
+        title = `已选 ${selCount} 句（第${curNum}句${curSelected ? '✓' : ''}）`;
+        section = '单击增减 · 双击翻译';
+      } else {
+        title = `翻译选句 · 第${curNum}句`;
+        section = '单击勾选 · 双击退出';
+      }
+    } else if (mode === 'translate-loading') {
+      title = `正在翻译（${translateSelectedIds.size}句）…`;
+      section = 'Gemini Flash';
+    } else if (mode === 'translate-result') {
+      title = `译文（${translateSelectedIds.size}句）${translateCached ? '·缓存' : ''}`;
+      section = `${translateResultPage + 1}/${translateResultPages.length || 1} · 双击回正文`;
+    } else if (mode === 'translate-error') {
+      title = '翻译未完成';
+      section = '单击重试 · 双击重选';
     } else if (mode === 'notion-pairing') {
       title = '绑定 Notion（DocHub）';
       section = pairingCode ? '10分钟内有效' : '';
@@ -419,9 +524,14 @@ export function createNovelExperience({
       statusLabel: '',
       menuItems,
       ...bounds,
+      canTranslate,
       canClipNotion,
       canAdjustViewport: hasViewport,
       canExit: hasExit,
+      translateCursorId,
+      translateSelectedCount: translateSelectedIds.size,
+      translateResultPage,
+      translateResultPageCount: translateResultPages.length,
       notionBound: Boolean(notionBinding),
       notionTargetTitle: shortTitle(notionBinding?.targetTitle || '', 12),
       notionPersistence: canClipNotion ? dochubClient.getPersistence() : 'session',
@@ -489,6 +599,7 @@ export function createNovelExperience({
     clearTimer();
     clearPairingTimer();
     resetClipState();
+    resetTranslateState();
     screen = 'shelf';
     notice = initialNotice;
     retry = null;
@@ -524,6 +635,7 @@ export function createNovelExperience({
     clearTimer();
     clearPairingTimer();
     resetClipState();
+    resetTranslateState();
     currentBookId = book.book_id;
     const maxBucket = Math.max(0, Math.ceil(book.chapter_count / BUCKET_SIZE) - 1);
     bucketIndex = Math.max(0, Math.min(maxBucket, targetBucketIndex));
@@ -565,6 +677,7 @@ export function createNovelExperience({
     clearTimer();
     clearPairingTimer();
     resetClipState();
+    resetTranslateState();
     currentBookId = book.book_id;
     if (book.chapter_count <= BUCKET_SIZE) {
       return openBucketChapters(book.book_id, 0);
@@ -592,6 +705,7 @@ export function createNovelExperience({
     clearTimer();
     clearPairingTimer();
     resetClipState();
+    resetTranslateState();
     const token = ++generation;
     const returnFallback = screen === 'reading' && chapter ? 'reading' : 'shelf';
     mode = 'loading';
@@ -715,6 +829,7 @@ export function createNovelExperience({
     clearTimer();
     clearPairingTimer();
     resetClipState();
+    resetTranslateState();
     screen = 'history';
     historyIndex = 0;
     notice = '';
@@ -741,6 +856,7 @@ export function createNovelExperience({
     clearTimer();
     clearPairingTimer();
     resetClipState();
+    resetTranslateState();
     if (mode === 'reading-menu') { mode = 'reading'; emit(); }
     else if (mode === 'shelf-menu') { mode = books.length ? 'library-list' : 'shelf-empty'; emit(); }
     return onExit();
@@ -934,10 +1050,82 @@ export function createNovelExperience({
     return true;
   }
 
+  // ---------- Multi-Sentence Translation (Gemini Flash, Glasses Display Only) ----------
+  function startTranslateSelect() {
+    if (disposed || !visible || !canTranslate || screen !== 'reading' || !chapter || !chapterDisplay) return false;
+    clearTimer();
+    clearPairingTimer();
+    const list = extractDisplaySentences(chapterDisplay);
+    if (!list.length) {
+      mode = 'reading';
+      notice = '本章没有可翻译的句子';
+      emit();
+      return false;
+    }
+    translateOriginPage = pageIndex;
+    translateSentenceList = list;
+    const currentPage = pages[pageIndex];
+    const onPage = currentPage
+      ? list.find((item) => item.end_utf16 > currentPage.start_utf16 && item.start_utf16 < currentPage.end_utf16)
+      : null;
+    translateCursorId = (onPage || list[0]).id;
+    translateSelectedIds = new Set();
+    translateResultText = '';
+    translateResultPages = [];
+    translateResultPage = 0;
+    translateCached = false;
+    notice = '';
+    mode = 'translate-select';
+    ensureSentenceVisible(translateCursorId);
+    emit();
+    return true;
+  }
+
+  async function runTranslation() {
+    if (disposed || !visible || !canTranslate || screen !== 'reading' || !chapter) return false;
+    const selected = selectedSentenceObjects();
+    if (!selected.length) {
+      mode = 'translate-select';
+      emit();
+      return false;
+    }
+    clearTimer();
+    clearPairingTimer();
+    const token = ++generation;
+    const firstId = selected[0].id;
+    const contextBefore = firstId > 0 ? (translateSentenceList[firstId - 1]?.text || '') : '';
+    mode = 'translate-loading';
+    notice = '';
+    emit();
+    try {
+      const result = await translateSentences({
+        sentences: selected.map((s) => s.text),
+        contextBefore,
+        targetLang: 'zh-CN',
+      });
+      if (!active(token)) return false;
+      translateResultText = result.translation;
+      translateResultPages = paginateText(translateResultText, currentLayout);
+      translateResultPage = 0;
+      translateCached = Boolean(result.cached);
+      mode = 'translate-result';
+      notice = '';
+      emit();
+      return true;
+    } catch (error) {
+      if (!active(token)) return false;
+      mode = 'translate-error';
+      notice = error?.message || '翻译失败，请重试';
+      emit();
+      return false;
+    }
+  }
+
   function executeMenuItem(id) {
     clearTimer();
     if (id === 'chapters') return openChaptersForCurrentReading();
     if (id === 'shelf') return showShelf();
+    if (id === 'translate') return startTranslateSelect();
     if (id === 'clip') return startNotionClip();
     if (id === 'viewport') return openViewportSettings();
     if (id === 'binding') return openNotionBinding();
@@ -953,8 +1141,30 @@ export function createNovelExperience({
   function activate() {
     if (disposed || !visible) return;
     if (viewportEditor.isActive()) { viewportEditor.confirm(); return; }
-    if (mode === 'loading' || mode === 'clip-saving') return;
+    if (mode === 'loading' || mode === 'clip-saving' || mode === 'translate-loading') return;
     if (mode === 'error') return retry?.();
+    if (mode === 'translate-select') {
+      if (translateCursorId === null) return;
+      if (translateSelectedIds.has(translateCursorId)) {
+        translateSelectedIds.delete(translateCursorId);
+        notice = '';
+      } else if (translateSelectedIds.size >= MAX_TRANSLATE_SENTENCES) {
+        notice = `最多一次选择 ${MAX_TRANSLATE_SENTENCES} 句`;
+      } else {
+        translateSelectedIds.add(translateCursorId);
+        notice = '';
+      }
+      emit();
+      return;
+    }
+    if (mode === 'translate-result') {
+      mode = 'translate-select';
+      notice = '';
+      if (translateCursorId !== null) ensureSentenceVisible(translateCursorId);
+      emit();
+      return;
+    }
+    if (mode === 'translate-error') return runTranslation();
     if (mode === 'clip-select') {
       if (clipCursorVerse === null) return;
       if (clipSelectedVerses.has(clipCursorVerse)) clipSelectedVerses.delete(clipCursorVerse);
@@ -1022,7 +1232,26 @@ export function createNovelExperience({
 
   function navigate(delta) {
     if (viewportEditor.isActive()) { viewportEditor.step(delta); return; }
-    if (mode === 'loading' || mode === 'clip-saving' || mode === 'notion-pairing' || mode === 'clip-error') return;
+    if (mode === 'loading' || mode === 'clip-saving' || mode === 'translate-loading' || mode === 'notion-pairing' || mode === 'clip-error' || mode === 'translate-error') return;
+    if (mode === 'translate-select') {
+      if (!translateSentenceList.length) return;
+      const idx = Math.max(0, translateSentenceList.findIndex((item) => item.id === translateCursorId));
+      const next = translateSentenceList[Math.max(0, Math.min(translateSentenceList.length - 1, idx + delta))];
+      translateCursorId = next.id;
+      notice = '';
+      ensureSentenceVisible(translateCursorId);
+      emit();
+      return;
+    }
+    if (mode === 'translate-result') {
+      if (!translateResultPages.length) return;
+      const next = Math.max(0, Math.min(translateResultPages.length - 1, translateResultPage + delta));
+      if (next !== translateResultPage) {
+        translateResultPage = next;
+        emit();
+      }
+      return;
+    }
     if (mode === 'clip-select') {
       const list = selectableVerses();
       if (!list.length) return;
@@ -1102,6 +1331,7 @@ export function createNovelExperience({
     if (viewportEditor.isActive()) return true;
     if ([
       'reading-menu', 'shelf-menu',
+      'translate-select', 'translate-loading', 'translate-result', 'translate-error',
       'clip-select', 'clip-confirm', 'clip-saving', 'clip-error',
       'notion-pairing', 'notion-binding', 'error', 'loading',
     ].includes(mode)) return true;
@@ -1112,6 +1342,41 @@ export function createNovelExperience({
   function handleBack() {
     if (disposed || !visible) return false;
     if (viewportEditor.isActive()) { viewportEditor.back(); return true; }
+    if (mode === 'translate-select') {
+      if (translateSelectedIds.size > 0) {
+        runTranslation();
+        return true;
+      }
+      resetTranslateState();
+      pageIndex = Math.max(0, Math.min(pages.length - 1, translateOriginPage));
+      mode = 'reading';
+      notice = '';
+      emit();
+      return true;
+    }
+    if (mode === 'translate-loading') {
+      generation++;
+      mode = 'translate-select';
+      notice = '';
+      if (translateCursorId !== null) ensureSentenceVisible(translateCursorId);
+      emit();
+      return true;
+    }
+    if (mode === 'translate-result') {
+      resetTranslateState();
+      pageIndex = Math.max(0, Math.min(pages.length - 1, translateOriginPage));
+      mode = 'reading';
+      notice = '';
+      emit();
+      return true;
+    }
+    if (mode === 'translate-error') {
+      mode = 'translate-select';
+      notice = '';
+      if (translateCursorId !== null) ensureSentenceVisible(translateCursorId);
+      emit();
+      return true;
+    }
     if (mode === 'clip-error' || mode === 'clip-confirm') {
       mode = 'clip-select';
       notice = '';
@@ -1218,6 +1483,7 @@ export function createNovelExperience({
       clearTimer();
       clearPairingTimer();
       resetClipState();
+      resetTranslateState();
       if (viewportEditor.isActive()) viewportEditor.cancel();
       effectiveBox = hasViewport
         ? viewportSettings.resolve(host.height)
@@ -1278,6 +1544,18 @@ export function createNovelExperience({
       if (viewportEditor.isActive()) { viewportEditor.setHostViewport(host); return; }
       applyLayout(layoutForViewport(w, effectiveBox.height), true);
     },
+    handleVoiceWakeup(event) {
+      if (disposed || !visible || viewportEditor.isActive() || !canTranslate) return false;
+      const keyword = typeof event?.keyword === 'string'
+        ? event.keyword.trim().toLowerCase()
+        : (typeof event?.detail?.keyword === 'string' ? event.detail.keyword.trim().toLowerCase() : '');
+      if (keyword && keyword !== 'assistant') return false;
+      if (screen === 'reading' && mode === 'reading' && chapter) {
+        return startTranslateSelect();
+      }
+      return false;
+    },
+    startTranslateSelect,
     canHandleBack,
     handleBack,
     handleKey(code) {
@@ -1302,8 +1580,9 @@ export function createNovelExperience({
         viewportEditor.cancel();
         effectiveBox = viewportSettings.resolve(host.height);
       }
-      if (['reading-menu', 'shelf-menu', 'clip-select', 'clip-confirm', 'clip-saving', 'clip-error', 'notion-pairing', 'notion-binding'].includes(mode)) {
+      if (['reading-menu', 'shelf-menu', 'translate-select', 'translate-loading', 'translate-result', 'translate-error', 'clip-select', 'clip-confirm', 'clip-saving', 'clip-error', 'notion-pairing', 'notion-binding'].includes(mode)) {
         resetClipState();
+        resetTranslateState();
         pairingCode = '';
         pairingPollToken = '';
         pairingStatus = '';
@@ -1328,6 +1607,7 @@ export function createNovelExperience({
       clearTimer();
       clearPairingTimer();
       resetClipState();
+      resetTranslateState();
       books = [];
       pages = [];
       bucketChaptersCache.clear();

@@ -1,0 +1,260 @@
+// Sentence translation route (`POST /novel/translate`) powered by Gemini Flash + D1 cache.
+import { COMMON_CORS_HEADERS, jsonResponse, requireApiKey } from './auth.js';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const MODEL_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const MAX_BODY_BYTES = 16 * 1024;
+const MAX_SENTENCES = 12;
+const MAX_TOTAL_CHARS = 1500;
+const MAX_CONTEXT_CHARS = 240;
+
+const SYSTEM_PROMPT = [
+  '你是一名专业文学翻译助手，负责将用户选中的小说句子翻译为自然、忠实、简洁的简体中文，供智能眼镜小屏阅读。',
+  '规则：',
+  '1. 只翻译 <target> 标签内的句子；<context> 仅用于判断省略的主语、人称与语境，严禁翻译 <context>。',
+  '2. 保持忠实于原文语气与细节，不添加客套话、标题、Markdown 代码块或多余解释。',
+  '3. 若 <target> 包含多句（按行分隔），请按对应顺序逐行输出译文。',
+].join('\n');
+
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function buildUserPrompt(sentences, contextBefore, targetLang) {
+  const parts = [];
+  if (contextBefore) {
+    parts.push(`<context>\n${contextBefore}\n</context>`);
+  }
+  parts.push(`<target_lang>${targetLang}</target_lang>`);
+  parts.push(`<target>\n${sentences.join('\n')}\n</target>`);
+  return parts.join('\n\n');
+}
+
+function extractGeminiText(payload) {
+  const candidates = payload?.candidates;
+  if (!Array.isArray(candidates) || !candidates.length) return '';
+  const parts = candidates[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((p) => typeof p?.text === 'string' && !p?.thought)
+    .map((p) => p.text)
+    .join('')
+    .trim();
+}
+
+export async function handleTranslateRequest(request, env, { fetchImpl = globalThis.fetch } = {}) {
+  const url = new URL(request.url);
+  if (url.pathname !== '/novel/translate') return null;
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...COMMON_CORS_HEADERS,
+        Allow: 'POST, OPTIONS',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'X-Api-Key, Content-Type, Accept',
+        'Access-Control-Max-Age': '86400',
+      },
+    });
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse(
+      { error: { code: 'METHOD_NOT_ALLOWED', message: 'Use POST.' } },
+      405,
+      { Allow: 'POST, OPTIONS' },
+    );
+  }
+
+  const authError = requireApiKey(request, env);
+  if (authError) return authError;
+
+  const geminiKey = typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
+  if (!geminiKey) {
+    return jsonResponse(
+      { error: { code: 'TRANSLATE_NOT_CONFIGURED', message: 'Gemini API key is not configured on this Worker.' } },
+      503,
+    );
+  }
+
+  const rawModel = typeof env?.GEMINI_MODEL === 'string' && env.GEMINI_MODEL.trim()
+    ? env.GEMINI_MODEL.trim()
+    : DEFAULT_GEMINI_MODEL;
+  if (!MODEL_PATTERN.test(rawModel)) {
+    return jsonResponse(
+      { error: { code: 'INVALID_MODEL', message: 'Configured GEMINI_MODEL is invalid.' } },
+      500,
+    );
+  }
+
+  let rawBytes;
+  try {
+    rawBytes = new Uint8Array(await request.arrayBuffer());
+  } catch {
+    return jsonResponse({ error: { code: 'INVALID_BODY', message: 'Unable to read request body.' } }, 400);
+  }
+  if (rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_BODY_BYTES) {
+    return jsonResponse({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body must be 1 B – 16 KB.' } }, 413);
+  }
+
+  let body;
+  try {
+    body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBytes));
+  } catch {
+    return jsonResponse({ error: { code: 'INVALID_JSON', message: 'Request body must be valid UTF-8 JSON.' } }, 400);
+  }
+
+  const rawSentences = Array.isArray(body?.sentences)
+    ? body.sentences
+    : (typeof body?.text === 'string' ? [body.text] : null);
+  if (!rawSentences || !rawSentences.length || rawSentences.length > MAX_SENTENCES) {
+    return jsonResponse(
+      { error: { code: 'INVALID_SENTENCES', message: `Provide 1–${MAX_SENTENCES} non-empty sentences.` } },
+      400,
+    );
+  }
+
+  const sentences = [];
+  let totalChars = 0;
+  for (const item of rawSentences) {
+    if (typeof item !== 'string') {
+      return jsonResponse({ error: { code: 'INVALID_SENTENCES', message: 'Each sentence must be a string.' } }, 400);
+    }
+    const trimmed = item.trim();
+    if (!trimmed) {
+      return jsonResponse({ error: { code: 'INVALID_SENTENCES', message: 'Sentences must be non-empty.' } }, 400);
+    }
+    totalChars += trimmed.length;
+    if (totalChars > MAX_TOTAL_CHARS) {
+      return jsonResponse(
+        { error: { code: 'TEXT_TOO_LONG', message: `Total text exceeds ${MAX_TOTAL_CHARS} characters.` } },
+        400,
+      );
+    }
+    sentences.push(trimmed);
+  }
+
+  const contextBefore = typeof body?.contextBefore === 'string'
+    ? body.contextBefore.trim().slice(-MAX_CONTEXT_CHARS)
+    : '';
+  const targetLang = typeof body?.targetLang === 'string' && /^[a-zA-Z0-9-]{2,16}$/.test(body.targetLang.trim())
+    ? body.targetLang.trim()
+    : 'zh-CN';
+
+  const sourceText = sentences.join('\n');
+  const cacheKey = await sha256Hex(JSON.stringify({ v: 1, model: rawModel, targetLang, sentences, contextBefore }));
+
+  // Best-effort D1 cache read
+  const db = env?.NOVEL_DB;
+  if (db && typeof db.prepare === 'function') {
+    try {
+      const hit = await db.prepare('SELECT translation FROM translation_cache WHERE cache_key = ? LIMIT 1')
+        .bind(cacheKey)
+        .first();
+      if (hit && typeof hit.translation === 'string' && hit.translation.length > 0) {
+        return jsonResponse({
+          translation: hit.translation,
+          model: rawModel,
+          target_lang: targetLang,
+          sentence_count: sentences.length,
+          cached: true,
+        });
+      }
+    } catch {
+      // Cache table missing or transient D1 issue must not block live translation.
+    }
+  }
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(rawModel)}:generateContent`;
+  const geminiPayload = {
+    systemInstruction: {
+      parts: [{ text: SYSTEM_PROMPT }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: buildUserPrompt(sentences, contextBefore, targetLang) }],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.2,
+      maxOutputTokens: 1024,
+    },
+  };
+
+  let upstreamRes;
+  try {
+    upstreamRes = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': geminiKey,
+      },
+      body: JSON.stringify(geminiPayload),
+    });
+  } catch {
+    return jsonResponse(
+      { error: { code: 'TRANSLATE_UPSTREAM_FAILED', message: 'Unable to reach Gemini API.' } },
+      502,
+    );
+  }
+
+  if (upstreamRes.status === 429) {
+    return jsonResponse(
+      { error: { code: 'RATE_LIMITED', message: 'Translation rate limit exceeded, please retry shortly.' } },
+      429,
+    );
+  }
+  if (upstreamRes.status === 401 || upstreamRes.status === 403) {
+    return jsonResponse(
+      { error: { code: 'GEMINI_AUTH_FAILED', message: 'Gemini API key was rejected.' } },
+      502,
+    );
+  }
+  if (!upstreamRes.ok) {
+    return jsonResponse(
+      { error: { code: 'TRANSLATE_UPSTREAM_FAILED', message: `Gemini API failed (${upstreamRes.status}).` } },
+      502,
+    );
+  }
+
+  let data;
+  try {
+    data = await upstreamRes.json();
+  } catch {
+    return jsonResponse(
+      { error: { code: 'INVALID_UPSTREAM_RESPONSE', message: 'Gemini returned invalid JSON.' } },
+      502,
+    );
+  }
+
+  const translation = extractGeminiText(data);
+  if (!translation) {
+    return jsonResponse(
+      { error: { code: 'EMPTY_TRANSLATION', message: 'Gemini returned empty translation output.' } },
+      502,
+    );
+  }
+
+  // Best-effort D1 cache write
+  if (db && typeof db.prepare === 'function') {
+    try {
+      await db.prepare(
+        'INSERT OR REPLACE INTO translation_cache (cache_key, model, target_lang, source_text, translation, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).bind(cacheKey, rawModel, targetLang, sourceText, translation, Date.now()).run();
+    } catch {
+      // Ignore cache write errors so user still receives the translation.
+    }
+  }
+
+  return jsonResponse({
+    translation,
+    model: rawModel,
+    target_lang: targetLang,
+    sentence_count: sentences.length,
+    cached: false,
+  });
+}

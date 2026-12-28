@@ -61,12 +61,15 @@ export function createNovelDataSource({
   const chapterPageInFlight = new Map();
   const chapterCache = new Map();
   const chapterInFlight = new Map();
+  const translationCache = new Map();
 
-  async function getJson(path, query, defaultMissingCode) {
+  async function requestJson(method, path, { query = null, body = null, defaultMissingCode = 'NOT_FOUND', timeoutOverride } = {}) {
     const base = endpointBase(config.apiUrl);
     const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : '';
     if (!apiKey) throw new NovelDataError('CONFIG', '未配置静态 API 密钥（apiKey）');
-    const timeoutMs = config.requestTimeoutMs === undefined ? 10000 : config.requestTimeoutMs;
+    const timeoutMs = timeoutOverride !== undefined
+      ? timeoutOverride
+      : (config.requestTimeoutMs === undefined ? 10000 : config.requestTimeoutMs);
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new NovelDataError('CONFIG', '服务超时配置无效');
     if (typeof fetchImpl !== 'function') throw new NovelDataError('NETWORK', '当前环境无法发起网络请求');
     if (typeof setTimeoutFn !== 'function' || typeof clearTimeoutFn !== 'function') {
@@ -88,16 +91,20 @@ export function createNovelDataSource({
     try {
       const deadline = new Promise((_, reject) => {
         timer = setTimeoutFn(() => {
-          reject(new NovelDataError('TIMEOUT', '连接小说服务超时，请重试'));
+          reject(new NovelDataError('TIMEOUT', method === 'POST' ? '翻译请求超时，请重试' : '连接小说服务超时，请重试'));
           try { if (abort) abort.abort(); } catch { /* ignore */ }
         }, timeoutMs);
       });
 
       return await Promise.race([deadline, (async () => {
+        const headers = { 'X-Api-Key': apiKey, Accept: 'application/json' };
+        if (body !== null) headers['Content-Type'] = 'application/json';
         const init = {
-          headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
+          method,
+          headers,
+          ...(body !== null ? { body: JSON.stringify(body) } : {}),
+          ...(abort ? { signal: abort.signal } : {}),
         };
-        if (abort) init.signal = abort.signal;
         const response = await fetchImpl(fullUrl, init);
         if (!response || !Number.isInteger(response.status) || typeof response.json !== 'function') failData();
         if (response.status < 200 || response.status >= 300) {
@@ -105,6 +112,12 @@ export function createNovelDataSource({
           try { code = (await response.json())?.error?.code; } catch { /* ignore */ }
           if (response.status === 401) {
             throw new NovelDataError('UNAUTHORIZED', 'API 密钥无效，请核对配置后重新打包', 401);
+          }
+          if (response.status === 429) {
+            throw new NovelDataError('RATE_LIMITED', '翻译请求过于频繁，请稍后重试', 429);
+          }
+          if (response.status === 503 && code === 'TRANSLATE_NOT_CONFIGURED') {
+            throw new NovelDataError('TRANSLATE_NOT_CONFIGURED', '云端尚未配置 Gemini 翻译密钥', 503);
           }
           if (response.status === 404) {
             const known = ['NO_BOOK', 'NO_CHAPTER'];
@@ -119,12 +132,18 @@ export function createNovelDataSource({
             throw new NovelDataError(code || 'INVALID_REQUEST', '请求参数无效', 400);
           }
           if (response.status === 502) {
-            throw new NovelDataError('INVALID_DATA', '云端小说数据校验失败', 502);
+            throw new NovelDataError(
+              code || 'INVALID_DATA',
+              code === 'GEMINI_AUTH_FAILED'
+                ? 'Gemini 密钥无效或无权限'
+                : (method === 'POST' ? '翻译服务调用失败，请重试' : '云端小说数据校验失败'),
+              502,
+            );
           }
-          throw new NovelDataError('SERVICE', '小说服务暂时不可用，请重试', response.status);
+          throw new NovelDataError('SERVICE', method === 'POST' ? '翻译服务暂时不可用，请重试' : '小说服务暂时不可用，请重试', response.status);
         }
         try { return await response.json(); }
-        catch { throw new NovelDataError('INVALID_DATA', '返回的小说数据格式无效'); }
+        catch { throw new NovelDataError('INVALID_DATA', '返回的数据格式无效'); }
       })()]);
     } catch (error) {
       if (error instanceof NovelDataError) throw error;
@@ -132,6 +151,10 @@ export function createNovelDataSource({
     } finally {
       if (timer !== undefined) clearTimeoutFn(timer);
     }
+  }
+
+  async function getJson(path, query, defaultMissingCode) {
+    return requestJson('GET', path, { query, defaultMissingCode });
   }
 
   async function fetchBooks() {
@@ -244,16 +267,50 @@ export function createNovelDataSource({
     return result;
   }
 
+  async function translateSentences({ sentences, contextBefore = '', targetLang = 'zh-CN' } = {}) {
+    if (!Array.isArray(sentences) || !sentences.length) {
+      throw new NovelDataError('INVALID_SENTENCES', '请先选择至少一句原文');
+    }
+    const clean = sentences.map((s) => String(s || '').trim()).filter(Boolean);
+    if (!clean.length) throw new NovelDataError('INVALID_SENTENCES', '请先选择至少一句原文');
+    const ctx = typeof contextBefore === 'string' ? contextBefore.trim().slice(-240) : '';
+    const cacheKey = JSON.stringify({ targetLang, clean, ctx });
+    if (translationCache.has(cacheKey)) {
+      const hit = translationCache.get(cacheKey);
+      remember(translationCache, cacheKey, hit, 48);
+      return { ...hit, cached: true };
+    }
+    const baseTimeout = config.requestTimeoutMs === undefined ? 10000 : config.requestTimeoutMs;
+    const translateTimeout = Math.max(baseTimeout, 20000);
+    const result = await requestJson('POST', '/novel/translate', {
+      body: { sentences: clean, contextBefore: ctx, targetLang },
+      timeoutOverride: translateTimeout,
+    });
+    if (!plainObject(result) || !nonempty(result.translation)) {
+      throw new NovelDataError('INVALID_DATA', '翻译返回内容为空');
+    }
+    const entry = {
+      translation: result.translation,
+      model: typeof result.model === 'string' ? result.model : '',
+      cached: Boolean(result.cached),
+      sentenceCount: clean.length,
+    };
+    remember(translationCache, cacheKey, entry, 48);
+    return entry;
+  }
+
   function clearCaches() {
     booksCache = null;
     chapterPageCache.clear();
     chapterCache.clear();
+    translationCache.clear();
   }
 
   return {
     readBooks,
     readChapters,
     readChapter,
+    translateSentences,
     clearCaches,
   };
 }

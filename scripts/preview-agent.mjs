@@ -80,6 +80,16 @@ createServer(async (request, response) => {
       response.end(JSON.stringify(files));
       return;
     }
+    if (url.pathname === '/mock/novel/translate' && request.method === 'POST') {
+      const chunks = [];
+      for await (const c of request) chunks.push(c);
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const sentences = Array.isArray(parsed.sentences) ? parsed.sentences : [];
+      const translation = sentences.map((s, i) => `【模拟译文 ${i + 1}】${s}`).join('\n');
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ translation, model: 'gemini-2.5-flash', target_lang: 'zh-CN', sentence_count: sentences.length, cached: false }));
+      return;
+    }
     if (url.pathname === '/mock/novel/books') {
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify({ books: MOCK_BOOKS }));

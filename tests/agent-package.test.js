@@ -9,7 +9,7 @@ test('index.ink keeps ink:for inside <page> and reader-card contains zero ink:fo
   const cardInk = await readFile(new URL('../agent/components/reader-card/index.ink', import.meta.url), 'utf8');
   assert.match(indexInk, /<page>[\s\S]*ink:for=[\s\S]*<\/page>/);
   assert.doesNotMatch(cardInk, /ink:for=/, 'Rokid hardware constraint: ink:for must not live inside custom child components');
-  assert.doesNotMatch(indexInk, /onVoiceWakeup/, 'v1 must not intercept voice wakeup');
+  assert.match(indexInk, /onVoiceWakeup[\s\S]*handleVoiceWakeup\(event\)[\s\S]*preventDefault/, 'onVoiceWakeup must only preventDefault when handled');
 });
 
 test('static literal parser rejects JS expressions and builds a verified .aix archive via official aix-cli', async () => {
