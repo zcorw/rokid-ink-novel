@@ -14,30 +14,39 @@ export function resetThinkingModeCache() {
   thinkingModeByModel.clear();
 }
 
-function resolveInitialThinkingConfig(model, env) {
+function buildThinkingCandidates(model, env) {
   const configured = typeof env?.GEMINI_THINKING_LEVEL === 'string'
     ? env.GEMINI_THINKING_LEVEL.trim().toUpperCase()
     : '';
-  if (configured === 'OFF' || configured === 'NONE') return null;
-
-  const cachedMode = thinkingModeByModel.get(model);
-  if (cachedMode === 'none') return null;
-  if (cachedMode === 'budget0') return { thinkingBudget: 0 };
-  if (cachedMode === 'level') {
-    const level = VALID_THINKING_LEVELS.has(configured) ? configured : 'MINIMAL';
-    return { thinkingLevel: level };
+  if (configured === 'OFF' || configured === 'NONE') {
+    return [{ mode: 'none', config: null }];
   }
+
+  const cached = thinkingModeByModel.get(model);
+  if (cached) return [cached];
 
   if (VALID_THINKING_LEVELS.has(configured)) {
-    return { thinkingLevel: configured };
+    return [
+      { mode: `level:${configured}`, config: { thinkingLevel: configured } },
+      { mode: 'budget:0', config: { thinkingBudget: 0 } },
+      { mode: 'none', config: null },
+    ];
   }
   if (/^gemini-2\.5/i.test(model)) {
-    return { thinkingBudget: 0 };
+    return [
+      { mode: 'budget:0', config: { thinkingBudget: 0 } },
+      { mode: 'none', config: null },
+    ];
   }
   if (/^gemini-(?:3|flash)/i.test(model)) {
-    return { thinkingLevel: 'MINIMAL' };
+    return [
+      { mode: 'level:MINIMAL', config: { thinkingLevel: 'MINIMAL' } },
+      { mode: 'budget:0', config: { thinkingBudget: 0 } },
+      { mode: 'level:LOW', config: { thinkingLevel: 'LOW' } },
+      { mode: 'none', config: null },
+    ];
   }
-  return null;
+  return [{ mode: 'none', config: null }];
 }
 
 function payloadWithThinkingConfig(basePayload, thinkingConfig) {
@@ -51,49 +60,35 @@ function payloadWithThinkingConfig(basePayload, thinkingConfig) {
   };
 }
 
-async function isThinkingConfigRejected(response) {
-  if (response.status !== 400) return false;
-  try {
-    const text = await response.clone().text();
-    return /thinking(?:_?config|_?level|_?budget)/i.test(text);
-  } catch {
-    return false;
-  }
-}
-
 async function callGemini(endpoint, geminiKey, basePayload, model, env, fetchImpl) {
-  const send = (thinkingConfig) => fetchImpl(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': geminiKey,
-    },
-    body: JSON.stringify(payloadWithThinkingConfig(basePayload, thinkingConfig)),
-  });
+  const candidates = buildThinkingCandidates(model, env);
+  let lastRes = null;
+  let usedMode = 'none';
 
-  const initial = resolveInitialThinkingConfig(model, env);
-  let res = await send(initial);
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    usedMode = candidate.mode;
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': geminiKey,
+      },
+      body: JSON.stringify(payloadWithThinkingConfig(basePayload, candidate.config)),
+    });
+    lastRes = res;
 
-  if (initial && await isThinkingConfigRejected(res)) {
-    if (initial.thinkingLevel) {
-      res = await send({ thinkingBudget: 0 });
-      if (res.ok) {
-        thinkingModeByModel.set(model, 'budget0');
-        return res;
-      }
-      if (await isThinkingConfigRejected(res)) {
-        res = await send(null);
-        if (res.ok) thinkingModeByModel.set(model, 'none');
-      }
-    } else if (initial.thinkingBudget !== undefined) {
-      res = await send(null);
-      if (res.ok) thinkingModeByModel.set(model, 'none');
+    if (res.ok) {
+      thinkingModeByModel.set(model, candidate);
+      return { res, thinkingMode: candidate.mode };
     }
-  } else if (res.ok && initial) {
-    thinkingModeByModel.set(model, initial.thinkingLevel ? 'level' : 'budget0');
+    // Only fall back on 400 when a thinkingConfig option was sent and more candidates remain.
+    if (res.status !== 400 || !candidate.config || i === candidates.length - 1) {
+      return { res, thinkingMode: candidate.mode };
+    }
   }
 
-  return res;
+  return { res: lastRes, thinkingMode: usedMode };
 }
 
 const SYSTEM_PROMPT = [
@@ -274,8 +269,11 @@ export async function handleTranslateRequest(request, env, { fetchImpl = globalT
   };
 
   let upstreamRes;
+  let thinkingMode = 'none';
   try {
-    upstreamRes = await callGemini(endpoint, geminiKey, geminiPayload, rawModel, env, fetchImpl);
+    const called = await callGemini(endpoint, geminiKey, geminiPayload, rawModel, env, fetchImpl);
+    upstreamRes = called.res;
+    thinkingMode = called.thinkingMode;
   } catch {
     return jsonResponse(
       { error: { code: 'TRANSLATE_UPSTREAM_FAILED', message: 'Unable to reach Gemini API.' } },
@@ -345,6 +343,7 @@ export async function handleTranslateRequest(request, env, { fetchImpl = globalT
     model: rawModel,
     target_lang: targetLang,
     sentence_count: sentences.length,
+    thinking_mode: thinkingMode,
     cached: false,
   });
 }
