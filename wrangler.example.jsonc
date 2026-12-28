@@ -22,6 +22,7 @@
   ],
   "vars": {
     "NOVEL_API_KEY": "dev-local-api-key-change-me",
+    "GEMINI_MODEL": "gemini-2.5-flash",
     "DOCHUB_API_URL": "",
     "DOCHUB_PROJECT_KEY": "rokid-ink-novel"
   }

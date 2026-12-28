@@ -157,6 +157,13 @@ export default {
     if (this.experience) this.experience.destroy();
     this.experience = null;
   },
+  onVoiceWakeup(event) {
+    if (!this.experience) return;
+    this.refreshLayout();
+    if (this.experience.handleVoiceWakeup(event)) {
+      if (typeof event?.preventDefault === 'function') event.preventDefault();
+    }
+  },
   onKeyUp(event) {
     if (!this.experience) return;
     this.refreshLayout();

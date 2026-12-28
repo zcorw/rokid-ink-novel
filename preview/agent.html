@@ -34,6 +34,7 @@
       <button id="up">↑ 上滑</button>
       <button id="down">↓ 下滑</button>
       <button id="enter">● 单击 / 确认</button>
+      <button id="longPress">◎ 长按翻译</button>
       <button id="back">⟲ 双击 / 返回</button>
     </div>
     <div class="surface"><canvas id="canvas" tabindex="0" aria-label="小说阅读器原生画布"></canvas></div>
@@ -85,6 +86,9 @@
       btn.onmousedown = (e) => e.preventDefault();
       btn.onclick = () => sendKey(code);
     }
+    const lp = document.querySelector('#longPress');
+    lp.onmousedown = (e) => e.preventDefault();
+    lp.onclick = () => { if (view && typeof view.dispatchVoiceWakeup === 'function') view.dispatchVoiceWakeup('assistant'); };
     open();
   </script>
 </body>

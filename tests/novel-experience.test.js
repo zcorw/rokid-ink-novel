@@ -91,6 +91,16 @@ function createMockBackend() {
       const book = books.find((b) => b.book_id === bookId);
       return new Response(JSON.stringify(makeBookChapter(book.book_id, book.title, chNum, book.chapter_count)), { status: 200 });
     }
+    if (url.endsWith('/novel/translate')) {
+      const body = JSON.parse(init.body);
+      return new Response(JSON.stringify({
+        translation: body.sentences.map((s, i) => `译${i + 1}：${s}`).join('\n'),
+        model: 'gemini-2.5-flash',
+        target_lang: 'zh-CN',
+        sentence_count: body.sentences.length,
+        cached: false,
+      }), { status: 200 });
+    }
     if (url.endsWith('/dochub/v1/entries')) {
       const body = JSON.parse(init.body);
       docHubEntries.push(body);
@@ -248,4 +258,65 @@ test('Notion clipping selects discontinuous verses, confirms via floating overla
   assert.match(latest.notice, /已摘录 第1章:1, 3/);
   assert.equal(backend.docHubEntries.length, 1);
   assert.equal(backend.docHubEntries[0].fields['书名'], '三体测试短篇');
+});
+
+test('multi-sentence translation triggers via long-press wakeup or middle menu item, displays on glasses only, and never exports to Notion', async () => {
+  const store = memoryStore();
+  const backend = createMockBackend();
+  const config = { apiUrl: 'https://novel.worker.test', apiKey: 'secret-k', requestTimeoutMs: 5000 };
+  const ds = createNovelDataSource({ config, fetchImpl: backend.fetchImpl, prefetchNext: false });
+
+  let latest = null;
+  const exp = createNovelExperience({
+    ...ds,
+    preferenceStore: store,
+    hostViewport: { width: 480, height: 352 },
+    onExit: () => {},
+    onChange: (s) => { latest = s; },
+  });
+
+  await exp.start();
+  // On shelf, long-press wakeup must NOT be intercepted
+  assert.equal(exp.handleVoiceWakeup({ keyword: 'assistant' }), false);
+
+  await exp.selectBookById('short-36');
+  await exp.selectChapter(1);
+
+  // Reading menu places "翻译句子" in the middle (index 2, after 章节目录 & 回到书架)
+  exp.handleKey('Enter');
+  const menuIds = latest.menuItems.map((m) => m.id);
+  assert.equal(menuIds[0], 'chapters');
+  assert.equal(menuIds[1], 'shelf');
+  assert.equal(menuIds[2], 'translate');
+  exp.handleKey('Backspace');
+  assert.equal(latest.mode, 'reading');
+
+  // Non-assistant wakeup ignored; assistant long-press enters multi-sentence selection!
+  assert.equal(exp.handleVoiceWakeup({ keyword: 'other' }), false);
+  assert.equal(exp.handleVoiceWakeup({ keyword: 'assistant' }), true);
+  assert.equal(latest.mode, 'translate-select');
+  assert.equal(latest.translateSelectedCount, 0);
+
+  // Select sentence 1, skip sentence 2, select sentence 3 (discontinuous multi-sentence!)
+  exp.handleKey('Enter');
+  exp.handleKey('ArrowDown');
+  exp.handleKey('ArrowDown');
+  exp.handleKey('Enter');
+  assert.equal(latest.translateSelectedCount, 2);
+
+  // Double-tap Backspace triggers translation immediately
+  exp.handleKey('Backspace');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(latest.mode, 'translate-result');
+  assert.match(latest.line1, /^译1：/);
+
+  // Enter from translate-result returns to translate-select; Backspace returns directly to reading
+  exp.handleKey('Enter');
+  assert.equal(latest.mode, 'translate-select');
+  exp.handleKey('Backspace');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(latest.mode, 'translate-result');
+  exp.handleKey('Backspace');
+  assert.equal(latest.mode, 'reading');
+  assert.equal(backend.docHubEntries.length, 0);
 });

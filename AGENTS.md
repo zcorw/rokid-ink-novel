@@ -63,5 +63,5 @@ npm run agent:preview
 - **头部指针静态布局同步**：修改 `index.ink` 中的 `.grid-*` / `.hdr-*` 样式后，必须运行 `npm run prebuild` 让 `rokid-head-pointer sync` 重新生成 `agent/lib/head-pointer.js` 中的 `hpLayouts`。
 - **禁止假设全局 `URL` 构造器**：`agent/lib/` 内的网络模块必须使用正则与手动查询拼接，不得依赖全局 `URL`；同时对 `localStorage`、`AbortController`、`Intl.Segmenter` 做防御性回退。
 - **视口刷新策略**：不得依赖 `onResize`、不得轮询尺寸、不得隐藏系统状态栏；仅在 `onLoad` / `onReady` / `onShow` / `onTargetChanged` / `onStatusBarChange` 与按键前刷新。
-- **不劫持语音唤醒**：本 Agent 首版不处理 `onVoiceWakeup` 且仅声明 `["INTERNET"]` 权限（语音搜书留待二期）。
+- **长按语音唤醒约束**：仅在正文阅读态（`screen === 'reading' && mode === 'reading'`）拦截 `onVoiceWakeup`（`assistant`）以一键进入多句翻译，其他页面必须交还系统语音助手；仍仅声明 `["INTERNET"]` 权限（语音搜书留待二期）。
 - **隐私与版权隔离**：原始书籍文件、`data/`、`agent.config.local.json`、`wrangler.local.*`、`agent/generated/`、`dist/` 均严格排除在 Git 之外，严禁提交到仓库。

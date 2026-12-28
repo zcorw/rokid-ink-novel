@@ -63,7 +63,7 @@ export default {
   },
   methods: {
     activateReader() {
-      if (!['reading-menu', 'shelf-menu', 'notion-binding', 'loading', 'clip-confirm', 'clip-saving'].includes(this.data.mode)) {
+      if (!['reading-menu', 'shelf-menu', 'notion-binding', 'loading', 'translate-loading', 'clip-confirm', 'clip-saving'].includes(this.data.mode)) {
         this.triggerEvent('readeractivate');
       }
     },
@@ -87,7 +87,7 @@ export default {
       <text class="section">{{sectionLabel}}</text>
     </view>
 
-    <view class="body" ink:if="{{mode === 'reading' || mode === 'clip-select' || mode === 'clip-confirm' || mode === 'clip-saving' || mode === 'clip-error'}}">
+    <view class="body" ink:if="{{mode === 'reading' || mode === 'translate-select' || mode === 'translate-result' || mode === 'clip-select' || mode === 'clip-confirm' || mode === 'clip-saving' || mode === 'clip-error'}}">
       <view class="lines">
         <view ink:if="{{rowCount > 0 && line1Hl}}" class="body-line-row"><text ink:if="{{line1Pre}}" class="body-seg">{{line1Pre}}</text><text class="body-seg highlighted-text">{{line1Hl}}</text><text ink:if="{{line1Post}}" class="body-seg">{{line1Post}}</text></view>
         <text ink:elif="{{rowCount > 0}}" class="body-line">{{line1}}</text>
@@ -198,6 +198,16 @@ export default {
       <text class="mode-line">书架暂无小说</text>
       <text class="mode-line">请先按 DATA_AGENT.md 导入书籍</text>
       <text class="mode-line">单击打开菜单 · 双击退出</text>
+    </view>
+
+    <view class="mode-body" ink:if="{{mode === 'translate-loading'}}">
+      <text class="mode-line">正在请求 Gemini Flash 翻译…</text>
+      <text class="mode-line">双击：取消返回选句</text>
+    </view>
+
+    <view class="mode-body" ink:if="{{mode === 'translate-error'}}">
+      <text class="message">{{notice}}</text>
+      <text class="mode-line">单击重试 · 双击返回选句</text>
     </view>
 
     <view class="mode-body" ink:if="{{mode === 'loading'}}">
