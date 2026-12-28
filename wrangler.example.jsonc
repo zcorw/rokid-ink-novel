@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rokid-ink-novel",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-07",
+  "send_metrics": false,
+  "workers_dev": false,
+  "d1_databases": [
+    {
+      "binding": "NOVEL_DB",
+      "database_name": "rokid-ink-novel",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "remote": false
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "NOVEL_BUCKET",
+      "bucket_name": "rokid-ink-novel",
+      "remote": false
+    }
+  ],
+  "vars": {
+    "NOVEL_API_KEY": "dev-local-api-key-change-me",
+    "DOCHUB_API_URL": "",
+    "DOCHUB_PROJECT_KEY": "rokid-ink-novel"
+  }
+}
