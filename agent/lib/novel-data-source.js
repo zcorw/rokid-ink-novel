@@ -136,7 +136,9 @@ export function createNovelDataSource({
               code || 'INVALID_DATA',
               code === 'GEMINI_AUTH_FAILED'
                 ? 'Gemini 密钥无效或无权限'
-                : (method === 'POST' ? '翻译服务调用失败，请重试' : '云端小说数据校验失败'),
+                : code === 'GEMINI_MODEL_NOT_FOUND'
+                  ? '翻译模型不可用，请检查云端 GEMINI_MODEL'
+                  : (method === 'POST' ? '翻译服务调用失败，请重试' : '云端小说数据校验失败'),
               502,
             );
           }

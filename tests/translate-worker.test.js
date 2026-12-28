@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import worker from '../src/index.js';
 import { handleTranslateRequest } from '../src/translate.js';
 
-function makeSqliteEnv({ geminiKey = 'gm-secret', model = 'gemini-2.5-flash' } = {}) {
+function makeSqliteEnv({ geminiKey = 'gm-secret', model = 'gemini-flash-latest' } = {}) {
   const db = new DatabaseSync(':memory:');
   const initPromise = readFile(new URL('../migrations/novel-v2-translate.sql', import.meta.url), 'utf8')
     .then((sql) => db.exec(sql));
@@ -77,11 +77,11 @@ test('POST /novel/translate enforces X-Api-Key, calls Gemini Flash with context,
     assert.equal(r1.status, 200);
     const j1 = await r1.json();
     assert.equal(j1.cached, false);
-    assert.equal(j1.model, 'gemini-2.5-flash');
+    assert.equal(j1.model, 'gemini-flash-latest');
     assert.equal(j1.sentence_count, 2);
     assert.equal(j1.translation, '那是一个漆黑的夜晚。\n他停下了脚步。');
     assert.equal(upstreamCalls.length, 1);
-    assert.match(upstreamCalls[0].url, /models\/gemini-2\.5-flash:generateContent$/);
+    assert.match(upstreamCalls[0].url, /models\/gemini-flash-latest:generateContent$/);
     assert.equal(upstreamCalls[0].headers['x-goog-api-key'], 'gm-secret');
     assert.match(upstreamCalls[0].body.contents[0].parts[0].text, /雨が降り始めた。/);
 
@@ -97,6 +97,17 @@ test('POST /novel/translate enforces X-Api-Key, calls Gemini Flash with context,
     assert.equal(j2.cached, true);
     assert.equal(j2.translation, j1.translation);
     assert.equal(upstreamCalls.length, 1);
+
+    // 404 model not found returns clear GEMINI_MODEL_NOT_FOUND code
+    const r404 = await handleTranslateRequest(new Request('https://worker.test/novel/translate', {
+      method: 'POST',
+      headers: { 'X-Api-Key': 'static-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sentences: ['別の文です。'] }),
+    }), { ...env, GEMINI_MODEL: 'missing-model' }, {
+      fetchImpl: async () => new Response(JSON.stringify({ error: { status: 'NOT_FOUND' } }), { status: 404 }),
+    });
+    assert.equal(r404.status, 502);
+    assert.equal((await r404.json()).error.code, 'GEMINI_MODEL_NOT_FOUND');
   } finally {
     db.close();
   }

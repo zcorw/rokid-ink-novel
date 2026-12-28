@@ -14,7 +14,7 @@ import { createReadingHistory } from './reading-history.js';
 import { createViewportSettings, resolveViewportBox } from './viewport-settings.js';
 import { createViewportEditor, pageIndexForOffset, paginateText } from './ink-pager.js';
 import { createIdempotencyKey, formatVerseSelectionLabel } from './dochub-client.js';
-import { extractDisplaySentences, safeUtf16SliceEnd } from './sentence-split.js';
+import { extractDisplaySentences } from './sentence-split.js';
 
 export const BUCKET_SIZE = 100;
 export const MAX_TRANSLATE_SENTENCES = 12;
@@ -172,25 +172,11 @@ export function createNovelExperience({
 
   function translateHighlightRanges() {
     const ranges = [];
-    const text = chapterDisplay?.text || '';
     for (const item of translateSentenceList) {
       const isSelected = translateSelectedIds.has(item.id);
       const isCursor = mode === 'translate-select' && item.id === translateCursorId;
       if (!isSelected && !isCursor) continue;
-      if (!isCursor) {
-        ranges.push({ start: item.start_utf16, end: item.end_utf16 });
-        continue;
-      }
-      const markerEnd = safeUtf16SliceEnd(text, item.start_utf16, 3);
-      if (isSelected) {
-        if (markerEnd < item.end_utf16) {
-          ranges.push({ start: markerEnd, end: item.end_utf16 });
-        } else {
-          ranges.push({ start: item.start_utf16, end: item.end_utf16 });
-        }
-      } else {
-        ranges.push({ start: item.start_utf16, end: Math.min(item.end_utf16, markerEnd) });
-      }
+      ranges.push({ start: item.start_utf16, end: item.end_utf16 });
     }
     return ranges;
   }

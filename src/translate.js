@@ -1,7 +1,7 @@
 // Sentence translation route (`POST /novel/translate`) powered by Gemini Flash + D1 cache.
 import { COMMON_CORS_HEADERS, jsonResponse, requireApiKey } from './auth.js';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
 const MODEL_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_SENTENCES = 12;
@@ -211,6 +211,12 @@ export async function handleTranslateRequest(request, env, { fetchImpl = globalT
   if (upstreamRes.status === 401 || upstreamRes.status === 403) {
     return jsonResponse(
       { error: { code: 'GEMINI_AUTH_FAILED', message: 'Gemini API key was rejected.' } },
+      502,
+    );
+  }
+  if (upstreamRes.status === 404) {
+    return jsonResponse(
+      { error: { code: 'GEMINI_MODEL_NOT_FOUND', message: `Gemini model "${rawModel}" was not found (404).` } },
       502,
     );
   }

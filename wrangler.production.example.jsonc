@@ -21,7 +21,7 @@
     }
   ],
   "vars": {
-    "GEMINI_MODEL": "gemini-2.5-flash",
+    "GEMINI_MODEL": "gemini-flash-latest",
     "DOCHUB_API_URL": "https://api.your-dochub-domain.example",
     "DOCHUB_PROJECT_KEY": "rokid-ink-novel"
   }
