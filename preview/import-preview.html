@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>rokid-ink-novel · 待导入书籍静态预览器</title>
+  <style>
+    :root {
+      --bg: #0c120e;
+      --surface: #121c15;
+      --surface-2: #17241b;
+      --border: #263d2d;
+      --text: #e2f0e6;
+      --muted: #8ea997;
+      --accent: #40ff5e;
+      --accent-dim: #1d6b2b;
+      --warn: #f5b942;
+      --err: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    header {
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    header h1 { margin: 0; font-size: 18px; color: var(--accent); }
+    header p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, .btn-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover, .btn-label:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); color: #051608; border-color: var(--accent); font-weight: 600; }
+    input[type="file"] { display: none; }
+    .dropzone {
+      margin: 16px 24px 0;
+      padding: 16px;
+      border: 1.5px dashed var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      transition: border-color .15s, background .15s;
+    }
+    .dropzone.dragover { border-color: var(--accent); background: #132818; color: var(--text); }
+    .summary-grid {
+      margin: 14px 24px 0;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .stat-card {
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .stat-label { font-size: 11px; color: var(--muted); }
+    .stat-value { font-size: 16px; font-weight: 600; margin-top: 2px; word-break: break-all; }
+    .audit-bar {
+      margin: 12px 24px 0;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .pill.ok { background: #12361a; color: var(--accent); }
+    .pill.warn { background: #3b2d0d; color: var(--warn); }
+    .pill.err { background: #3d1515; color: var(--err); }
+    .layout {
+      margin: 14px 24px 24px;
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 16px;
+      min-height: 540px;
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .panel-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .search-input {
+      width: 100%;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+    }
+    .buckets {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      max-height: 112px;
+      overflow-y: auto;
+    }
+    .bucket-chip {
+      padding: 3px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .bucket-chip.active {
+      background: var(--accent);
+      color: #051608;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .chapter-list {
+      flex: 1;
+      overflow-y: auto;
+      max-height: 560px;
+    }
+    .ch-item {
+      padding: 8px 12px;
+      border-bottom: 1px solid rgba(38, 61, 45, 0.45);
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      align-items: center;
+    }
+    .ch-item:hover { background: var(--surface-2); }
+    .ch-item.active { background: #16331e; border-left: 3px solid var(--accent); }
+    .ch-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+    .ch-item-meta { font-size: 11px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+    .viewer-body {
+      padding: 16px 20px;
+      overflow-y: auto;
+      max-height: 620px;
+      flex: 1;
+    }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tab-btn { padding: 5px 10px; font-size: 12px; }
+    .tab-btn.active { background: var(--accent); color: #051608; border-color: var(--accent); font-weight: 600; }
+    .verse-row {
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid rgba(38, 61, 45, 0.5);
+    }
+    .verse-row.heading { border-color: var(--accent-dim); background: rgba(64, 255, 94, 0.06); }
+    .verse-badge {
+      display: inline-block;
+      margin-right: 8px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #14361c;
+      color: var(--accent);
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .verse-meta {
+      display: block;
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, Consolas, monospace;
+    }
+    .raw-text {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 15px;
+      line-height: 1.85;
+      background: var(--bg);
+      padding: 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .oled-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    .oled-box {
+      width: 480px;
+      height: 352px;
+      background: #000000;
+      color: #40ff5e;
+      border: 2px solid #247835;
+      border-radius: 10px;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow: hidden;
+      font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    .oled-hdr {
+      height: 24px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 14px;
+      line-height: 20px;
+    }
+    .oled-line {
+      height: 28px;
+      font-size: 20px;
+      line-height: 28px;
+      white-space: pre;
+      overflow: hidden;
+    }
+    .issues-list {
+      margin: 8px 24px 0;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: #23190a;
+      border: 1px solid #6b4b13;
+      font-size: 12px;
+      display: none;
+    }
+    .issues-list.visible { display: block; }
+    .issue-link {
+      color: var(--warn);
+      text-decoration: underline;
+      cursor: pointer;
+      margin-right: 12px;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>rokid-ink-novel · 待导入书籍静态预览器</h1>
+      <p>零服务端纯本地预览 · 检查 AI 整理的章·节（Chapter &amp; Verse）数据、UTF-16 偏移、100 章分桶与 Rokid 480×352 分页效果</p>
+    </div>
+    <div class="toolbar">
+      <label class="btn-label primary">
+        选择书籍目录（data/books/&lt;id&gt;）
+        <input id="dirPicker" type="file" webkitdirectory multiple />
+      </label>
+      <label class="btn-label">
+        选择 JSON / JSONL 文件
+        <input id="filePicker" type="file" multiple accept=".json,.jsonl" />
+      </label>
+      <button id="btnSample">加载内置 125 章示例</button>
+    </div>
+  </header>
+
+  <div id="dropzone" class="dropzone">
+    将 <strong>data/books/&lt;book_id&gt;/</strong> 目录，或 <strong>book-manifest.json / source/book.json + *.jsonl</strong> 文件拖放到此处即可预览（所有数据仅在本地浏览器内存中解析，不上传任何网络）
+  </div>
+
+  <section id="summaryGrid" class="summary-grid"></section>
+  <section id="auditBar" class="audit-bar"></section>
+  <section id="issuesList" class="issues-list"></section>
+
+  <main class="layout">
+    <aside class="panel">
+      <div class="panel-head">
+        <strong id="tocTitle">章节目录</strong>
+        <button id="btnOrder" style="padding:3px 8px; font-size:12px;">正序</button>
+        <input id="searchInput" class="search-input" type="search" placeholder="筛选章号或章名…" />
+      </div>
+      <div id="bucketsBar" class="buckets" style="display:none;"></div>
+      <div id="chapterList" class="chapter-list"></div>
+    </aside>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div id="chapterHeading" style="font-weight:600;">请选择或加载书籍</div>
+        <div class="tabs">
+          <button data-view="verses" class="tab-btn active">章·节标号视图 [N]</button>
+          <button data-view="raw" class="tab-btn">原文视图</button>
+          <button data-view="oled" class="tab-btn">Rokid 480×352 模拟</button>
+        </div>
+      </div>
+      <div id="viewerBody" class="viewer-body"></div>
+    </section>
+  </main>
+
+  <script>
+    const BUCKET_SIZE = 100;
+    const state = {
+      book: null,
+      chapters: [],
+      errors: [],
+      warnings: [],
+      order: 'asc',
+      bucketIndex: 0,
+      search: '',
+      selectedChapter: 1,
+      viewMode: 'verses', // 'verses' | 'raw' | 'oled'
+      oledPage: 0,
+      oledShowVerseNumbers: true,
+    };
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function safeUtf16Boundary(text, offset) {
+      if (offset <= 0 || offset >= text.length) return true;
+      const prev = text.charCodeAt(offset - 1);
+      const next = text.charCodeAt(offset);
+      return !(prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff);
+    }
+
+    function normalizeAndAuditBook(meta, rawChapters) {
+      const errors = [];
+      const warnings = [];
+      const chapters = [];
+      const bookId = meta?.book_id || 'preview-book';
+
+      const sorted = [...rawChapters].sort((a, b) => (a.chapter || 0) - (b.chapter || 0));
+      let totalVerses = 0;
+      let totalChars = 0;
+
+      sorted.forEach((raw, idx) => {
+        const expectedCh = idx + 1;
+        const chNum = Number(raw.chapter);
+        if (chNum !== expectedCh) {
+          errors.push({ chapter: chNum || expectedCh, message: `章号不连续：期望第 ${expectedCh} 章，实际为第 ${raw.chapter} 章` });
+        }
+        const title = String(raw.title || `第 ${expectedCh} 章`).trim();
+        let text = '';
+        let verses = [];
+
+        if (Array.isArray(raw.verses) && raw.verses.length > 0 && typeof raw.verses[0] === 'string') {
+          text = `${title}\n\n`;
+          verses.push({ verse: 0, index: 0, kind: 'heading', label: '', text: title, anchor_id: `b${bookId}-c${chNum}-v0`, start_utf16: 0, end_utf16: title.length, offset_match: 'exact' });
+          raw.verses.forEach((vStr, vi) => {
+            if (vi > 0) text += '\n';
+            const start = text.length;
+            text += vStr;
+            verses.push({ verse: vi + 1, index: verses.length, kind: 'verse', label: String(vi + 1), text: vStr, anchor_id: `b${bookId}-c${chNum}-v${vi + 1}`, start_utf16: start, end_utf16: text.length, offset_match: 'exact' });
+          });
+        } else if (typeof raw.text === 'string' && Array.isArray(raw.verses)) {
+          text = raw.text;
+          verses = raw.verses;
+          let prevEnd = 0;
+          let prevVerse = -1;
+          for (const v of verses) {
+            if (v.verse <= prevVerse) errors.push({ chapter: chNum, message: `第 ${chNum} 章存在乱序或重复节号 ${v.verse}` });
+            if (v.start_utf16 < prevEnd || v.end_utf16 > text.length || v.start_utf16 >= v.end_utf16) {
+              errors.push({ chapter: chNum, message: `第 ${chNum} 章第 ${v.verse} 节 UTF-16 区间越界或重叠` });
+            } else if (!safeUtf16Boundary(text, v.start_utf16) || !safeUtf16Boundary(text, v.end_utf16)) {
+              errors.push({ chapter: chNum, message: `第 ${chNum} 章第 ${v.verse} 节拆裂了 UTF-16 代理对` });
+            } else if (v.offset_match === 'exact' && text.slice(v.start_utf16, v.end_utf16) !== v.text) {
+              errors.push({ chapter: chNum, message: `第 ${chNum} 章第 ${v.verse} 节原文切片不匹配` });
+            }
+            prevEnd = v.end_utf16;
+            prevVerse = v.verse;
+          }
+        } else {
+          errors.push({ chapter: chNum || expectedCh, message: `第 ${expectedCh} 章缺少有效的 verses 数组` });
+        }
+
+        if (!verses.some((v) => v.verse >= 1)) {
+          errors.push({ chapter: chNum || expectedCh, message: `第 ${expectedCh} 章缺少正文章节（verse >= 1）` });
+        }
+        if (text.length < 30) {
+          warnings.push({ chapter: chNum || expectedCh, message: `第 ${expectedCh} 章字数偏短（${text.length}字）` });
+        } else if (text.length > 30000) {
+          warnings.push({ chapter: chNum || expectedCh, message: `第 ${expectedCh} 章字数偏长（${text.length}字），建议检查是否漏分章` });
+        }
+
+        totalVerses += verses.length;
+        totalChars += text.length;
+        chapters.push({ chapter: chNum || expectedCh, title, text, verses, charCount: text.length });
+      });
+
+      return {
+        book: {
+          book_id: bookId,
+          title: meta?.title || chapters[0]?.book_title || '未命名书籍',
+          author: meta?.author || '未知作者',
+          category: meta?.category || '未分类',
+          source_format: meta?.source_format || 'jsonl',
+          chapter_count: chapters.length,
+          verse_count: totalVerses,
+          total_chars: totalChars,
+          shard_count: Math.ceil(chapters.length / BUCKET_SIZE),
+        },
+        chapters,
+        errors,
+        warnings,
+      };
+    }
+
+    function measureChar(ch) {
+      const code = ch.codePointAt(0);
+      return (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xf900 && code <= 0xffff) || (code >= 0x1f000) ? 2 : 1;
+    }
+
+    function paginateForOled(chapter, showNumbers = true, cols = 21, maxLines = 10) {
+      let display = '';
+      let cursor = 0;
+      for (const v of chapter.verses) {
+        if (v.start_utf16 > cursor) display += chapter.text.slice(cursor, v.start_utf16);
+        if (showNumbers && v.verse > 0) display += `[${v.verse}]`;
+        display += chapter.text.slice(v.start_utf16, v.end_utf16);
+        cursor = v.end_utf16;
+      }
+      if (cursor < chapter.text.length) display += chapter.text.slice(cursor);
+
+      const lines = [];
+      let pos = 0;
+      const chars = Array.from(display);
+      while (pos < chars.length) {
+        let line = '';
+        let width = 0;
+        while (pos < chars.length) {
+          const ch = chars[pos];
+          if (ch === '\n') { pos++; break; }
+          if (ch === '\r') { pos++; continue; }
+          const w = measureChar(ch);
+          if (width + w > cols * 2 && line.length > 0) break;
+          line += ch;
+          width += w;
+          pos++;
+        }
+        lines.push(line);
+      }
+      const pages = [];
+      for (let i = 0; i < lines.length; i += maxLines) {
+        pages.push(lines.slice(i, i + maxLines));
+      }
+      return pages.length ? pages : [['']];
+    }
+
+    function loadDataset(meta, rawChapters) {
+      const result = normalizeAndAuditBook(meta, rawChapters);
+      state.book = result.book;
+      state.chapters = result.chapters;
+      state.errors = result.errors;
+      state.warnings = result.warnings;
+      state.bucketIndex = 0;
+      state.selectedChapter = result.chapters[0]?.chapter || 1;
+      state.oledPage = 0;
+      renderAll();
+    }
+
+    async function handleFiles(fileList) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      let meta = null;
+      const shardChapters = [];
+      const sourceChapters = [];
+
+      for (const file of files) {
+        const name = file.name.toLowerCase();
+        const rel = (file.webkitRelativePath || file.name).replace(/\\/g, '/').toLowerCase();
+        if (name === 'book-manifest.json') {
+          const parsed = JSON.parse(await file.text());
+          meta = parsed.book || parsed;
+        } else if (name === 'book.json' && !meta) {
+          meta = JSON.parse(await file.text());
+        } else if (name.endsWith('.jsonl')) {
+          const text = await file.text();
+          const parsed = text.split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l));
+          if (rel.includes('/r2/') || /^c\d{4}-\d{4}\.jsonl$/.test(name)) {
+            shardChapters.push(...parsed);
+          } else {
+            sourceChapters.push(...parsed);
+          }
+        }
+      }
+
+      const chosen = shardChapters.length ? shardChapters : sourceChapters;
+      if (!chosen.length) {
+        alert('未找到可识别的 *.jsonl 章节文件。请选择 data/books/<book_id> 目录或 chapters.jsonl / c0001-0100.jsonl 文件。');
+        return;
+      }
+      if (!meta && chosen[0]?.book_id) {
+        meta = { book_id: chosen[0].book_id, title: chosen[0].book_title || chosen[0].book_id, source_format: chosen[0].source?.format || 'jsonl' };
+      }
+      loadDataset(meta || {}, chosen);
+    }
+
+    function loadSampleBook() {
+      const meta = {
+        book_id: 'sample-epic',
+        title: '雾港星纪（内置预览示例）',
+        author: '示例作者',
+        category: '科幻冒险',
+        source_format: 'txt',
+      };
+      const rawChapters = [];
+      for (let ch = 1; ch <= 125; ch++) {
+        rawChapters.push({
+          chapter: ch,
+          title: `第${ch}章 ${ch === 1 ? '启程之夜' : ch === 101 ? '第二分桶：深海回响' : `星港纪事 · ${ch}`}`,
+          verses: [
+            `这是《雾港星纪》第 ${ch} 章第 1 节正文。采用类圣经章·节结构后，每一段都有稳定的节号与精确 UTF-16 偏移。`,
+            `在第 ${ch} 章第 2 节里，你可以在上方切换「章·节标号视图」「原文视图」与「Rokid 480×352 模拟」，提前确认眼镜端排版与断行无误。`,
+            `本书共 125 章（超过 100 章），左侧目录自动按 100 章/桶划分为「1–100」与「101–125」两桶，与 R2 分片 c0001-0100.jsonl / c0101-0125.jsonl 一一对应。`,
+          ],
+        });
+      }
+      loadDataset(meta, rawChapters);
+    }
+
+    function renderSummaryAndAudit() {
+      const $grid = document.getElementById('summaryGrid');
+      const $audit = document.getElementById('auditBar');
+      const $issues = document.getElementById('issuesList');
+      if (!state.book) {
+        $grid.innerHTML = '';
+        $audit.innerHTML = '<span style="color:var(--muted);">尚未加载书籍，请点击上方按钮加载本地目录或内置示例。</span>';
+        $issues.classList.remove('visible');
+        return;
+      }
+      const b = state.book;
+      $grid.innerHTML = `
+        <div class="stat-card"><div class="stat-label">书名 / book_id</div><div class="stat-value">${escapeHtml(b.title)} <span style="font-size:12px;color:var(--muted);">(${escapeHtml(b.book_id)})</span></div></div>
+        <div class="stat-card"><div class="stat-label">作者 / 分类</div><div class="stat-value">${escapeHtml(b.author)} · ${escapeHtml(b.category)}</div></div>
+        <div class="stat-card"><div class="stat-label">总章数 / 分桶数</div><div class="stat-value">${b.chapter_count} 章 · ${b.chapter_count > BUCKET_SIZE ? `${b.shard_count} 桶` : '不分桶'}</div></div>
+        <div class="stat-card"><div class="stat-label">总节数（含章题）</div><div class="stat-value">${b.verse_count.toLocaleString()} 节</div></div>
+        <div class="stat-card"><div class="stat-label">总字数</div><div class="stat-value">${b.total_chars.toLocaleString()} 字</div></div>
+      `;
+
+      const statusPill = state.errors.length
+        ? `<span class="pill err">发现 ${state.errors.length} 项阻塞错误</span>`
+        : `<span class="pill ok">章·节结构与 UTF-16 校验全部通过</span>`;
+      const warnPill = state.warnings.length
+        ? `<span class="pill warn">${state.warnings.length} 项字数告警</span>`
+        : `<span class="pill ok">无异常字数章节</span>`;
+      $audit.innerHTML = `${statusPill}${warnPill}<span style="color:var(--muted);">R2 100章分片数：${b.shard_count}</span>`;
+
+      const allIssues = [
+        ...state.errors.map((e) => ({ ...e, level: 'ERR' })),
+        ...state.warnings.map((w) => ({ ...w, level: 'WARN' })),
+      ];
+      if (allIssues.length) {
+        $issues.classList.add('visible');
+        $issues.innerHTML = `<strong>校验详情（点击跳转对应章）：</strong> ` + allIssues.slice(0, 30).map((item) =>
+          `<span class="issue-link" data-jump-ch="${item.chapter}">[${item.level}] ${escapeHtml(item.message)}</span>`
+        ).join('');
+      } else {
+        $issues.classList.remove('visible');
+        $issues.innerHTML = '';
+      }
+    }
+
+    function renderSidebar() {
+      const $tocTitle = document.getElementById('tocTitle');
+      const $buckets = document.getElementById('bucketsBar');
+      const $list = document.getElementById('chapterList');
+      if (!state.book) {
+        $tocTitle.textContent = '章节目录';
+        $buckets.style.display = 'none';
+        $list.innerHTML = '';
+        return;
+      }
+
+      const total = state.chapters.length;
+      const isBucketed = total > BUCKET_SIZE && !state.search.trim();
+      $tocTitle.textContent = `章节目录（${total}章）`;
+
+      if (isBucketed) {
+        const bucketCount = Math.ceil(total / BUCKET_SIZE);
+        const indices = Array.from({ length: bucketCount }, (_, i) => i);
+        if (state.order === 'desc') indices.reverse();
+        $buckets.style.display = 'flex';
+        $buckets.innerHTML = indices.map((bIdx) => {
+          const s = bIdx * BUCKET_SIZE + 1;
+          const e = Math.min(total, (bIdx + 1) * BUCKET_SIZE);
+          return `<button data-bucket="${bIdx}" class="bucket-chip ${bIdx === state.bucketIndex ? 'active' : ''}">${s}–${e}</button>`;
+        }).join('');
+      } else {
+        $buckets.style.display = 'none';
+      }
+
+      let subset = state.chapters;
+      const q = state.search.trim().toLowerCase();
+      if (q) {
+        subset = subset.filter((c) => String(c.chapter).includes(q) || c.title.toLowerCase().includes(q));
+      } else if (isBucketed) {
+        const start = state.bucketIndex * BUCKET_SIZE;
+        subset = subset.slice(start, start + BUCKET_SIZE);
+      }
+      if (state.order === 'desc') subset = [...subset].reverse();
+
+      const warnSet = new Set([...state.errors, ...state.warnings].map((x) => x.chapter));
+      $list.innerHTML = subset.map((ch) => `
+        <div data-ch="${ch.chapter}" class="ch-item ${ch.chapter === state.selectedChapter ? 'active' : ''}">
+          <div class="ch-item-title">${warnSet.has(ch.chapter) ? '⚠ ' : ''}${escapeHtml(ch.title)}</div>
+          <div class="ch-item-meta">${ch.verses.filter((v) => v.verse >= 1).length}节 · ${ch.charCount}字</div>
+        </div>
+      `).join('') || '<div style="padding:16px;color:var(--muted);">无匹配章节</div>';
+    }
+
+    function renderViewer() {
+      const $heading = document.getElementById('chapterHeading');
+      const $body = document.getElementById('viewerBody');
+      const ch = state.chapters.find((c) => c.chapter === state.selectedChapter);
+      if (!ch) {
+        $heading.textContent = '请选择或加载书籍';
+        $body.innerHTML = '<div style="color:var(--muted);">加载书籍后，可在此逐章检查原文、章·节标号与 Rokid 眼镜分页效果。</div>';
+        return;
+      }
+
+      const numberedCount = ch.verses.filter((v) => v.verse >= 1).length;
+      $heading.textContent = `${ch.title}（${numberedCount} 节 · ${ch.charCount} 字）`;
+
+      if (state.viewMode === 'verses') {
+        $body.innerHTML = ch.verses.map((v) => `
+          <div class="verse-row ${v.kind === 'heading' ? 'heading' : ''}">
+            <span class="verse-badge">${v.verse === 0 ? '章题 v0' : `[${v.verse}]`}</span>
+            <span>${escapeHtml(v.text)}</span>
+            <span class="verse-meta">anchor: ${escapeHtml(v.anchor_id || '')} · utf16: [${v.start_utf16}, ${v.end_utf16}) · match: ${escapeHtml(v.offset_match || 'exact')}</span>
+          </div>
+        `).join('');
+      } else if (state.viewMode === 'raw') {
+        $body.innerHTML = `<div class="raw-text">${escapeHtml(ch.text)}</div>`;
+      } else {
+        const pages = paginateForOled(ch, state.oledShowVerseNumbers);
+        state.oledPage = Math.max(0, Math.min(pages.length - 1, state.oledPage));
+        const lines = pages[state.oledPage];
+        $body.innerHTML = `
+          <div class="oled-wrap">
+            <div class="toolbar">
+              <button id="oledPrev">← 上一页</button>
+              <span style="font-size:13px; color:var(--muted);">第 ${state.oledPage + 1} / ${pages.length} 页（21 列 × 10 行）</span>
+              <button id="oledNext">下一页 →</button>
+              <label class="btn-label" style="font-size:12px;">
+                <input id="oledNumToggle" type="checkbox" style="display:inline;" ${state.oledShowVerseNumbers ? 'checked' : ''} />
+                显示 [N] 节号
+              </label>
+            </div>
+            <div class="oled-box">
+              <div class="oled-hdr">
+                <span>${escapeHtml(state.book.title)}</span>
+                <span>第${ch.chapter}章 ${state.oledPage + 1}/${pages.length}</span>
+              </div>
+              <div>
+                ${lines.map((l) => `<div class="oled-line">${escapeHtml(l) || '&nbsp;'}</div>`).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+        document.getElementById('oledPrev').onclick = () => { state.oledPage = Math.max(0, state.oledPage - 1); renderViewer(); };
+        document.getElementById('oledNext').onclick = () => { state.oledPage = Math.min(pages.length - 1, state.oledPage + 1); renderViewer(); };
+        document.getElementById('oledNumToggle').onchange = (e) => { state.oledShowVerseNumbers = e.target.checked; state.oledPage = 0; renderViewer(); };
+      }
+    }
+
+    function renderAll() {
+      renderSummaryAndAudit();
+      renderSidebar();
+      renderViewer();
+    }
+
+    document.getElementById('dirPicker').onchange = (e) => handleFiles(e.target.files);
+    document.getElementById('filePicker').onchange = (e) => handleFiles(e.target.files);
+    document.getElementById('btnSample').onclick = loadSampleBook;
+    document.getElementById('btnOrder').onclick = (e) => {
+      state.order = state.order === 'asc' ? 'desc' : 'asc';
+      e.target.textContent = state.order === 'asc' ? '正序' : '倒序';
+      renderSidebar();
+    };
+    document.getElementById('searchInput').oninput = (e) => {
+      state.search = e.target.value;
+      renderSidebar();
+    };
+    document.getElementById('bucketsBar').onclick = (e) => {
+      const btn = e.target.closest('[data-bucket]');
+      if (!btn) return;
+      state.bucketIndex = Number(btn.dataset.bucket);
+      renderSidebar();
+    };
+    document.getElementById('chapterList').onclick = (e) => {
+      const item = e.target.closest('[data-ch]');
+      if (!item) return;
+      state.selectedChapter = Number(item.dataset.ch);
+      state.oledPage = 0;
+      renderSidebar();
+      renderViewer();
+    };
+    document.getElementById('issuesList').onclick = (e) => {
+      const el = e.target.closest('[data-jump-ch]');
+      if (!el) return;
+      const ch = Number(el.dataset.jumpCh);
+      state.selectedChapter = ch;
+      state.bucketIndex = Math.floor((ch - 1) / BUCKET_SIZE);
+      state.oledPage = 0;
+      renderSidebar();
+      renderViewer();
+    };
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.viewMode = btn.dataset.view;
+        renderViewer();
+      };
+    });
+
+    const $drop = document.getElementById('dropzone');
+    $drop.ondragover = (e) => { e.preventDefault(); $drop.classList.add('dragover'); };
+    $drop.ondragleave = () => $drop.classList.remove('dragover');
+    $drop.ondrop = (e) => {
+      e.preventDefault();
+      $drop.classList.remove('dragover');
+      handleFiles(e.dataTransfer.files);
+    };
+
+    loadSampleBook();
+  </script>
+</body>
+</html>
