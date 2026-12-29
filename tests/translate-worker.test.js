@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../src/index.js';
-import { handleTranslateRequest, resetThinkingModeCache } from '../src/translate.js';
+import { formatInterleavedTranslation, handleTranslateRequest, resetThinkingModeCache } from '../src/translate.js';
 
 function makeSqliteEnv({ geminiKey = 'gm-secret', model = 'gemini-flash-latest' } = {}) {
   const db = new DatabaseSync(':memory:');
@@ -80,7 +80,7 @@ test('POST /novel/translate enforces X-Api-Key, calls Gemini Flash with context,
     assert.equal(j1.cached, false);
     assert.equal(j1.model, 'gemini-flash-latest');
     assert.equal(j1.sentence_count, 2);
-    assert.equal(j1.translation, '那是一个漆黑的夜晚。\n他停下了脚步。');
+    assert.equal(j1.translation, '暗い夜だった。\n那是一个漆黑的夜晚。\n\n彼は足を止めた。\n他停下了脚步。');
     assert.equal(upstreamCalls.length, 1);
     assert.match(upstreamCalls[0].url, /models\/gemini-flash-latest:generateContent$/);
     assert.equal(upstreamCalls[0].headers['x-goog-api-key'], 'gm-secret');
@@ -150,7 +150,7 @@ test('POST /novel/translate falls back thinkingConfig on 400 and schedules cache
     }), env, { fetchImpl: mockFetch, ctx });
 
     assert.equal(r1.status, 200);
-    assert.equal((await r1.json()).translation, '夜色渐深。');
+    assert.equal((await r1.json()).translation, '夜が更けた。\n夜色渐深。');
     assert.deepEqual(sentConfigs, [{ thinkingLevel: 'MINIMAL' }, { thinkingBudget: 0 }]);
     assert.equal(waitUntilPromises.length, 1);
     await Promise.all(waitUntilPromises);
@@ -186,4 +186,34 @@ test('POST /novel/translate falls back thinkingConfig on 400 and schedules cache
   } finally {
     db.close();
   }
+});
+
+test('formatInterleavedTranslation pairs each source sentence above its translation while preserving furigana and grammar', () => {
+  const single = formatInterleavedTranslation(
+    ['十月だというのにひどく蒸し暑い。'],
+    '明明已是十月，却闷热得厉害。\n\n【注音】\n十月(じゅうがつ) 蒸(む)し暑(あつ)い\n\n【文法】\n・だというのに：明明是……却',
+  );
+  assert.equal(
+    single,
+    '十月だというのにひどく蒸し暑い。\n明明已是十月，却闷热得厉害。\n\n【注音】\n十月(じゅうがつ) 蒸(む)し暑(あつ)い\n\n【文法】\n・だというのに：明明是……却',
+  );
+
+  const multi = formatInterleavedTranslation(
+    ['第一文。', '第二文。'],
+    '第一句译文。\n第二句译文。\n\n【注音】\n第一(だいいち)\n\n【文法】\n・测试要点',
+  );
+  assert.equal(
+    multi,
+    '第一文。\n第一句译文。\n\n第二文。\n第二句译文。\n\n【注音】\n第一(だいいち)\n\n【文法】\n・测试要点',
+  );
+
+  // Fallback when line count differs: still places original sentences above translation block
+  const mismatch = formatInterleavedTranslation(
+    ['第一文。', '第二文。'],
+    '合并后的一行译文。\n\n【文法】\n・要点',
+  );
+  assert.equal(
+    mismatch,
+    '第一文。\n第二文。\n\n合并后的一行译文。\n\n【文法】\n・要点',
+  );
 });
