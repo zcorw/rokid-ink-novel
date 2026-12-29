@@ -98,11 +98,43 @@ const SYSTEM_PROMPT = [
   '规则：',
   '1. 只翻译和解析 <target> 标签内的句子；<context> 仅用于判断省略的主语、人称与语境，严禁翻译或解析 <context>。',
   '2. 严禁使用 Markdown（不要 **、#、代码块或客套话），严格按以下纯文本结构输出：',
-  '   - 先直接输出译文（若 <target> 有多句，按原顺序逐行输出，不要加“【译文】”标题）。',
+  '   - 先直接输出译文：严格与 <target> 的行数一一对应（<target> 有几行就只输出几行，严禁合并、拆分、加序号或重复原文，不要加“【译文】”标题）。',
   '   - 若 <target> 含日文汉字，空一行后输出“【注音】”，下一行列出 <target> 中出现的汉字词及平假名读音，格式为“詞(かな)”，词间用空格分隔，不重复（无日文汉字则省略此节）。',
   '   - 空一行后输出“【文法】”，仅提炼 1～3 条最关键的句型或表达（单句 1～2 条，多句最多 3 条），格式为“・要点：极简解释”，每条不超过 22 个汉字，直说含义与语气，不写冗长词法推导。',
   '3. 全文追求精炼，便于眼镜小屏 1～2 页内读完。',
 ].join('\n');
+
+export function formatInterleavedTranslation(sentences, rawOutput) {
+  const normalized = String(rawOutput || '').replace(/\r\n/g, '\n').trim();
+  if (!normalized || !Array.isArray(sentences) || !sentences.length) return normalized;
+
+  const sectionMatch = normalized.match(/(?:^|\n)(【(?:注音|文法|语法)】[\s\S]*)$/);
+  const translationPart = (sectionMatch
+    ? normalized.slice(0, sectionMatch.index)
+    : normalized
+  ).trim();
+  const notesPart = sectionMatch ? sectionMatch[1].trim() : '';
+
+  const transLines = translationPart
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && line !== '【译文】');
+
+  let interleaved;
+  if (sentences.length === 1 && transLines.length >= 1) {
+    interleaved = `${sentences[0]}\n${transLines.join('\n')}`;
+  } else if (transLines.length === sentences.length) {
+    interleaved = sentences
+      .map((src, i) => `${src}\n${transLines[i]}`)
+      .join('\n\n');
+  } else if (transLines.length > 0) {
+    interleaved = `${sentences.join('\n')}\n\n${transLines.join('\n')}`;
+  } else {
+    interleaved = sentences.join('\n');
+  }
+
+  return notesPart ? `${interleaved}\n\n${notesPart}` : interleaved;
+}
 
 async function sha256Hex(text) {
   const bytes = new TextEncoder().encode(text);
@@ -233,7 +265,7 @@ export async function handleTranslateRequest(request, env, { fetchImpl = globalT
     : 'zh-CN';
 
   const sourceText = sentences.join('\n');
-  const cacheKey = await sha256Hex(JSON.stringify({ v: 3, model: rawModel, targetLang, sentences, contextBefore }));
+  const cacheKey = await sha256Hex(JSON.stringify({ v: 4, model: rawModel, targetLang, sentences, contextBefore }));
 
   // Best-effort D1 cache read
   const db = env?.NOVEL_DB;
@@ -321,13 +353,14 @@ export async function handleTranslateRequest(request, env, { fetchImpl = globalT
     );
   }
 
-  const translation = extractGeminiText(data);
-  if (!translation) {
+  const rawTranslation = extractGeminiText(data);
+  if (!rawTranslation) {
     return jsonResponse(
       { error: { code: 'EMPTY_TRANSLATION', message: 'Gemini returned empty translation output.' } },
       502,
     );
   }
+  const translation = formatInterleavedTranslation(sentences, rawTranslation);
 
   // Best-effort D1 cache write (non-blocking via ctx.waitUntil when running on Workers)
   if (db && typeof db.prepare === 'function') {
