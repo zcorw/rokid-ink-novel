@@ -18,7 +18,7 @@ import { extractDisplaySentences } from './sentence-split.js';
 
 export const BUCKET_SIZE = 100;
 export const MAX_TRANSLATE_SENTENCES = 12;
-export const AGENT_MARKER = 'RIN-AGENT-20261228-C';
+export const AGENT_MARKER = 'RIN-AGENT-20261229-A';
 
 const shortTitle = (title, limit = 12) => {
   const chars = Array.from(String(title || ''));
@@ -122,6 +122,7 @@ export function createNovelExperience({
   let translateResultPages = [];
   let translateResultPage = 0;
   let translateCached = false;
+  let translateWaitingAsync = false;
 
   const viewportEditor = createViewportEditor({
     settings: viewportSettings,
@@ -164,6 +165,7 @@ export function createNovelExperience({
     translateResultPages = [];
     translateResultPage = 0;
     translateCached = false;
+    translateWaitingAsync = false;
   }
 
   function selectedSentenceObjects() {
@@ -456,8 +458,8 @@ export function createNovelExperience({
         section = '单击勾选 · 双击退出';
       }
     } else if (mode === 'translate-loading') {
-      title = `正在翻译（${translateSelectedIds.size}句）…`;
-      section = 'Gemini Flash';
+      title = translateWaitingAsync ? '云端继续生成中…' : `正在翻译（${translateSelectedIds.size}句）…`;
+      section = translateWaitingAsync ? '请稍候 · 双击取消' : 'Gemini Flash';
     } else if (mode === 'translate-result') {
       title = `译文（${translateSelectedIds.size}句）${translateCached ? '·缓存' : ''}`;
       section = `${translateResultPage + 1}/${translateResultPages.length || 1} · 双击回正文`;
@@ -1085,6 +1087,7 @@ export function createNovelExperience({
     const firstId = selected[0].id;
     const contextBefore = firstId > 0 ? (translateSentenceList[firstId - 1]?.text || '') : '';
     mode = 'translate-loading';
+    translateWaitingAsync = false;
     notice = '';
     emit();
     try {
@@ -1092,8 +1095,15 @@ export function createNovelExperience({
         sentences: selected.map((s) => s.text),
         contextBefore,
         targetLang: 'zh-CN',
+        isCancelled: () => !active(token),
+        onProgress: () => {
+          if (!active(token) || translateWaitingAsync) return;
+          translateWaitingAsync = true;
+          emit();
+        },
       });
       if (!active(token)) return false;
+      translateWaitingAsync = false;
       translateResultText = result.translation;
       translateResultPages = paginateText(translateResultText, currentLayout);
       translateResultPage = 0;

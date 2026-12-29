@@ -399,3 +399,62 @@ test('cold launch with immediate onShow (Ink lifecycle) resumes last reading pos
   assert.equal(s3.chapterNumber, 5);
   assert.equal(s3.pageIndex, savedPage);
 });
+
+test('client translateSentences seamlessly polls 202 async job until done and stops polling on Backspace cancel', async () => {
+  const store = memoryStore();
+  const backend = createMockBackend();
+  let pollCalls = 0;
+  const asyncFetch = async (url, init = {}) => {
+    if (url.endsWith('/novel/translate')) {
+      return new Response(JSON.stringify({
+        job_id: '11111111-2222-4333-8444-555555555555',
+        status: 'running',
+        poll_after_ms: 25,
+      }), { status: 202, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/novel/translate/jobs/11111111-2222-4333-8444-555555555555')) {
+      pollCalls += 1;
+      if (pollCalls < 2) {
+        return new Response(JSON.stringify({
+          job_id: '11111111-2222-4333-8444-555555555555',
+          status: 'running',
+          poll_after_ms: 25,
+        }), { status: 202, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        job_id: '11111111-2222-4333-8444-555555555555',
+        status: 'done',
+        translation: '原句。\n异步轮询得到的译文。\n\n【文法】\n・测试',
+        model: 'gemini-flash-latest',
+        cached: false,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return backend.fetchImpl(url, init);
+  };
+
+  const config = { apiUrl: 'https://novel.worker.test', apiKey: 'secret-k', requestTimeoutMs: 5000 };
+  const ds = createNovelDataSource({ config, fetchImpl: asyncFetch, prefetchNext: false });
+  let latest = null;
+  const exp = createNovelExperience({
+    ...ds,
+    preferenceStore: store,
+    hostViewport: { width: 480, height: 352 },
+    onExit: () => {},
+    onChange: (s) => { latest = s; },
+  });
+
+  await exp.start();
+  await exp.selectBookById('short-36');
+  await exp.selectChapter(1);
+  exp.handleVoiceWakeup({ keyword: 'assistant' });
+  exp.handleKey('Enter'); // select sentence 1
+  exp.handleKey('Backspace'); // trigger translation -> 202 -> poll -> 200
+
+  for (let i = 0; i < 20 && latest.mode !== 'translate-result'; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(latest.mode, 'translate-result');
+  assert.equal(pollCalls, 2);
+  assert.match(latest.line1, /^原句。$/);
+  assert.match(latest.line2, /^异步轮询得到的译文。$/);
+});

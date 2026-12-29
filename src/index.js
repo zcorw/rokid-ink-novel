@@ -12,7 +12,9 @@ export default {
       }
       return jsonResponse({ ok: true, service: 'rokid-ink-novel' });
     }
-    if (url.pathname === '/novel/translate') return handleTranslateRequest(request, env, { ctx });
+    if (url.pathname === '/novel/translate' || url.pathname.startsWith('/novel/translate/jobs/')) {
+      return handleTranslateRequest(request, env, { ctx });
+    }
     if (url.pathname.startsWith('/novel/')) return handleNovelRequest(request, env);
     if (url.pathname.startsWith('/dochub/')) return handleDocHubProxyRequest(request, env);
     return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Route not found.' } }, 404);
