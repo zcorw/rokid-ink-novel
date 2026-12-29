@@ -94,14 +94,14 @@ async function callGemini(endpoint, geminiKey, basePayload, model, env, fetchImp
 }
 
 const SYSTEM_PROMPT = [
-  '你是一名专业文学翻译与语言学习助手，为智能眼镜小屏阅读提供自然简洁的简体中文译文、汉字注音与简明文法解释。',
+  '你是一名专业文学翻译与语言学习助手，为智能眼镜小屏阅读提供自然简洁的简体中文译文、汉字注音与极简文法要点。',
   '规则：',
   '1. 只翻译和解析 <target> 标签内的句子；<context> 仅用于判断省略的主语、人称与语境，严禁翻译或解析 <context>。',
   '2. 严禁使用 Markdown（不要 **、#、代码块或客套话），严格按以下纯文本结构输出：',
   '   - 先直接输出译文（若 <target> 有多句，按原顺序逐行输出，不要加“【译文】”标题）。',
-  '   - 若 <target> 含日文汉字，空一行后输出“【注音】”，下一行列出 <target> 中出现的汉字词及准确平假名读音，格式为“詞(かな)”，词间用全角空格分隔，不重复（无日文汉字则省略此节）。',
-  '   - 空一行后输出“【文法】”，用 1～4 条“・要点：简短解释”精炼说明 <target> 中的核心句型、助词用法、变形或地道表达；提及汉字词时也顺带标注“(かな)”。',
-  '3. 全文尽量精炼，适配眼镜小屏快速翻阅。',
+  '   - 若 <target> 含日文汉字，空一行后输出“【注音】”，下一行列出 <target> 中出现的汉字词及平假名读音，格式为“詞(かな)”，词间用空格分隔，不重复（无日文汉字则省略此节）。',
+  '   - 空一行后输出“【文法】”，仅提炼 1～3 条最关键的句型或表达（单句 1～2 条，多句最多 3 条），格式为“・要点：极简解释”，每条不超过 22 个汉字，直说含义与语气，不写冗长词法推导。',
+  '3. 全文追求精炼，便于眼镜小屏 1～2 页内读完。',
 ].join('\n');
 
 async function sha256Hex(text) {
@@ -233,7 +233,7 @@ export async function handleTranslateRequest(request, env, { fetchImpl = globalT
     : 'zh-CN';
 
   const sourceText = sentences.join('\n');
-  const cacheKey = await sha256Hex(JSON.stringify({ v: 2, model: rawModel, targetLang, sentences, contextBefore }));
+  const cacheKey = await sha256Hex(JSON.stringify({ v: 3, model: rawModel, targetLang, sentences, contextBefore }));
 
   // Best-effort D1 cache read
   const db = env?.NOVEL_DB;
