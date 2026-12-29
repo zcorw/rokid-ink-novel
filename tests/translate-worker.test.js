@@ -84,7 +84,9 @@ test('POST /novel/translate enforces X-Api-Key, calls Gemini Flash with context,
     assert.equal(upstreamCalls.length, 1);
     assert.match(upstreamCalls[0].url, /models\/gemini-flash-latest:generateContent$/);
     assert.equal(upstreamCalls[0].headers['x-goog-api-key'], 'gm-secret');
-    assert.deepEqual(upstreamCalls[0].body.generationConfig.thinkingConfig, { thinkingLevel: 'MINIMAL' });
+    assert.deepEqual(upstreamCalls[0].body.generationConfig.thinkingConfig, { thinkingBudget: 0 });
+    assert.match(upstreamCalls[0].body.systemInstruction.parts[0].text, /【注音】/);
+    assert.match(upstreamCalls[0].body.systemInstruction.parts[0].text, /【文法】/);
     assert.match(upstreamCalls[0].body.contents[0].parts[0].text, /雨が降り始めた。/);
 
     // Identical second request hits D1 cache without calling Gemini again!
@@ -117,7 +119,7 @@ test('POST /novel/translate enforces X-Api-Key, calls Gemini Flash with context,
 
 test('POST /novel/translate falls back thinkingConfig on 400 and schedules cache write via ctx.waitUntil', async () => {
   resetThinkingModeCache();
-  const { env, db, ready } = makeSqliteEnv({ model: 'gemini-flash-latest' });
+  const { env, db, ready } = makeSqliteEnv({ model: 'gemini-3-flash-preview' });
   await ready;
 
   try {
@@ -163,24 +165,24 @@ test('POST /novel/translate falls back thinkingConfig on 400 and schedules cache
     assert.deepEqual(sentConfigs, [{ thinkingLevel: 'MINIMAL' }, { thinkingBudget: 0 }, { thinkingBudget: 0 }]);
     await Promise.all(waitUntilPromises);
 
-    // Gemini 2.5 models start directly with thinkingBudget: 0
+    // gemini-flash-latest starts directly with thinkingBudget: 0 (avoids cold-start probe penalty)
     resetThinkingModeCache();
-    const calls25 = [];
-    const r25 = await handleTranslateRequest(new Request('https://worker.test/novel/translate', {
+    const callsFlash = [];
+    const rFlash = await handleTranslateRequest(new Request('https://worker.test/novel/translate', {
       method: 'POST',
       headers: { 'X-Api-Key': 'static-key', 'Content-Type': 'application/json' },
       body: JSON.stringify({ sentences: ['静かな朝だった。'] }),
-    }), { ...env, GEMINI_MODEL: 'gemini-2.5-flash' }, {
+    }), { ...env, GEMINI_MODEL: 'gemini-flash-latest' }, {
       fetchImpl: async (_url, init) => {
-        calls25.push(JSON.parse(init.body).generationConfig?.thinkingConfig || null);
+        callsFlash.push(JSON.parse(init.body).generationConfig?.thinkingConfig || null);
         return new Response(
           JSON.stringify({ candidates: [{ content: { parts: [{ text: '那是一个安静的清晨。' }] } }] }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       },
     });
-    assert.equal(r25.status, 200);
-    assert.deepEqual(calls25, [{ thinkingBudget: 0 }]);
+    assert.equal(rFlash.status, 200);
+    assert.deepEqual(callsFlash, [{ thinkingBudget: 0 }]);
   } finally {
     db.close();
   }

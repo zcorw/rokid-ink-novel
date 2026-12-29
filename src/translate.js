@@ -32,16 +32,18 @@ function buildThinkingCandidates(model, env) {
       { mode: 'none', config: null },
     ];
   }
-  if (/^gemini-2\.5/i.test(model)) {
-    return [
-      { mode: 'budget:0', config: { thinkingBudget: 0 } },
-      { mode: 'none', config: null },
-    ];
-  }
-  if (/^gemini-(?:3|flash)/i.test(model)) {
+  if (/^gemini-3/i.test(model)) {
     return [
       { mode: 'level:MINIMAL', config: { thinkingLevel: 'MINIMAL' } },
       { mode: 'budget:0', config: { thinkingBudget: 0 } },
+      { mode: 'level:LOW', config: { thinkingLevel: 'LOW' } },
+      { mode: 'none', config: null },
+    ];
+  }
+  if (/^gemini-(?:2\.5|flash)/i.test(model)) {
+    return [
+      { mode: 'budget:0', config: { thinkingBudget: 0 } },
+      { mode: 'level:MINIMAL', config: { thinkingLevel: 'MINIMAL' } },
       { mode: 'level:LOW', config: { thinkingLevel: 'LOW' } },
       { mode: 'none', config: null },
     ];
@@ -92,11 +94,14 @@ async function callGemini(endpoint, geminiKey, basePayload, model, env, fetchImp
 }
 
 const SYSTEM_PROMPT = [
-  '你是一名专业文学翻译助手，负责将用户选中的小说句子翻译为自然、忠实、简洁的简体中文，供智能眼镜小屏阅读。',
+  '你是一名专业文学翻译与语言学习助手，为智能眼镜小屏阅读提供自然简洁的简体中文译文、汉字注音与简明文法解释。',
   '规则：',
-  '1. 只翻译 <target> 标签内的句子；<context> 仅用于判断省略的主语、人称与语境，严禁翻译 <context>。',
-  '2. 保持忠实于原文语气与细节，不添加客套话、标题、Markdown 代码块或多余解释。',
-  '3. 若 <target> 包含多句（按行分隔），请按对应顺序逐行输出译文。',
+  '1. 只翻译和解析 <target> 标签内的句子；<context> 仅用于判断省略的主语、人称与语境，严禁翻译或解析 <context>。',
+  '2. 严禁使用 Markdown（不要 **、#、代码块或客套话），严格按以下纯文本结构输出：',
+  '   - 先直接输出译文（若 <target> 有多句，按原顺序逐行输出，不要加“【译文】”标题）。',
+  '   - 若 <target> 含日文汉字，空一行后输出“【注音】”，下一行列出 <target> 中出现的汉字词及准确平假名读音，格式为“詞(かな)”，词间用全角空格分隔，不重复（无日文汉字则省略此节）。',
+  '   - 空一行后输出“【文法】”，用 1～4 条“・要点：简短解释”精炼说明 <target> 中的核心句型、助词用法、变形或地道表达；提及汉字词时也顺带标注“(かな)”。',
+  '3. 全文尽量精炼，适配眼镜小屏快速翻阅。',
 ].join('\n');
 
 async function sha256Hex(text) {
@@ -228,7 +233,7 @@ export async function handleTranslateRequest(request, env, { fetchImpl = globalT
     : 'zh-CN';
 
   const sourceText = sentences.join('\n');
-  const cacheKey = await sha256Hex(JSON.stringify({ v: 1, model: rawModel, targetLang, sentences, contextBefore }));
+  const cacheKey = await sha256Hex(JSON.stringify({ v: 2, model: rawModel, targetLang, sentences, contextBefore }));
 
   // Best-effort D1 cache read
   const db = env?.NOVEL_DB;
