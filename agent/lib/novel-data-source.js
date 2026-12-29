@@ -120,11 +120,15 @@ export function createNovelDataSource({
             throw new NovelDataError('TRANSLATE_NOT_CONFIGURED', '云端尚未配置 Gemini 翻译密钥', 503);
           }
           if (response.status === 404) {
-            const known = ['NO_BOOK', 'NO_CHAPTER'];
+            const known = ['NO_BOOK', 'NO_CHAPTER', 'JOB_NOT_FOUND'];
             const resolved = known.includes(code) ? code : defaultMissingCode;
             throw new NovelDataError(
               resolved,
-              resolved === 'NO_BOOK' ? '书架中已找不到这本书' : '未找到该章节',
+              resolved === 'NO_BOOK'
+                ? '书架中已找不到这本书'
+                : resolved === 'JOB_NOT_FOUND'
+                  ? '翻译任务已过期，请重试'
+                  : '未找到该章节',
               404,
             );
           }
@@ -149,7 +153,11 @@ export function createNovelDataSource({
       })()]);
     } catch (error) {
       if (error instanceof NovelDataError) throw error;
-      throw new NovelDataError('NETWORK', '网络连接失败，请检查网络后重试');
+      const isTranslate = method === 'POST' || path.startsWith('/novel/translate');
+      throw new NovelDataError(
+        'NETWORK',
+        isTranslate ? '翻译请求中断或超时，请重试' : '网络连接失败，请检查网络后重试',
+      );
     } finally {
       if (timer !== undefined) clearTimeoutFn(timer);
     }
@@ -269,7 +277,15 @@ export function createNovelDataSource({
     return result;
   }
 
-  async function translateSentences({ sentences, contextBefore = '', targetLang = 'zh-CN' } = {}) {
+  async function translateSentences({
+    sentences,
+    contextBefore = '',
+    targetLang = 'zh-CN',
+    isCancelled = null,
+    onProgress = null,
+    pollIntervalOverrideMs = null,
+    maxTotalWaitMs = 28000,
+  } = {}) {
     if (!Array.isArray(sentences) || !sentences.length) {
       throw new NovelDataError('INVALID_SENTENCES', '请先选择至少一句原文');
     }
@@ -283,11 +299,44 @@ export function createNovelDataSource({
       return { ...hit, cached: true };
     }
     const baseTimeout = config.requestTimeoutMs === undefined ? 10000 : config.requestTimeoutMs;
-    const translateTimeout = Math.max(baseTimeout, 20000);
-    const result = await requestJson('POST', '/novel/translate', {
-      body: { sentences: clean, contextBefore: ctx, targetLang },
-      timeoutOverride: translateTimeout,
+    const initialTimeout = Math.max(baseTimeout, 10000);
+    let result = await requestJson('POST', '/novel/translate', {
+      body: { sentences: clean, contextBefore: ctx, targetLang, asyncFallback: true },
+      timeoutOverride: initialTimeout,
     });
+
+    if (plainObject(result) && result.status === 'running' && nonempty(result.job_id)) {
+      const jobId = result.job_id;
+      const startedAt = Date.now();
+      let attempt = 0;
+      while (Date.now() - startedAt < maxTotalWaitMs) {
+        if (typeof isCancelled === 'function' && isCancelled()) {
+          throw new NovelDataError('CANCELLED', '已取消翻译');
+        }
+        attempt += 1;
+        if (typeof onProgress === 'function') {
+          try { onProgress({ status: 'running', attempt, jobId }); } catch { /* ignore */ }
+        }
+        const rawDelay = pollIntervalOverrideMs !== null && pollIntervalOverrideMs !== undefined
+          ? pollIntervalOverrideMs
+          : (Number(result.poll_after_ms) || 800);
+        const delayMs = Math.max(20, Math.min(2000, rawDelay));
+        await new Promise((resolve) => setTimeoutFn(resolve, delayMs));
+        if (typeof isCancelled === 'function' && isCancelled()) {
+          throw new NovelDataError('CANCELLED', '已取消翻译');
+        }
+        result = await requestJson('GET', `/novel/translate/jobs/${encodeURIComponent(jobId)}`, {
+          defaultMissingCode: 'JOB_NOT_FOUND',
+          timeoutOverride: Math.min(baseTimeout, 5000),
+        });
+        if (plainObject(result) && nonempty(result.translation)) break;
+        if (!plainObject(result) || result.status !== 'running') break;
+      }
+      if (!plainObject(result) || !nonempty(result.translation)) {
+        throw new NovelDataError('TIMEOUT', '翻译生成超时，请重试');
+      }
+    }
+
     if (!plainObject(result) || !nonempty(result.translation)) {
       throw new NovelDataError('INVALID_DATA', '翻译返回内容为空');
     }
